@@ -96,15 +96,21 @@ test('control rejects unauthorized issuance and never registers client-selected 
   assert.equal(await r.send('chosen'), 409); assert.equal(await r.send(body.sessionId), 200);
 });
 
-test('resume and continue preserve proven IDs while unproven resume and fork cannot register a new ID', async (t) => {
+test('resume and continue preserve proven IDs while a malformed named ID is refused and a fork is registered', async (t) => {
   const r = await rig(t);
   for (const args of [['--resume', 'unknown'], ['--resume=unknown'], ['--continue'], ['-r', 'unknown'], ['-c'], ['-runknown'], ['-pc'], ['-cr']]) assert.deepEqual(await prepareClaudeArgs(args, r.config), args);
-  for (const args of [['--session-id', 'chosen'], ['--session-id=chosen'], ['--fork-session'], ['--resume', 'unknown', '--fork-session']]) await assert.rejects(prepareClaudeArgs(args, r.config), /unsupported/);
+  // --session-id is now accepted, but only as the UUID Claude Code itself
+  // requires; a malformed one is refused before anything is registered.
+  for (const args of [['--session-id', 'chosen'], ['--session-id=chosen'], ['--resume', 'unknown', '--session-id', 'chosen']]) await assert.rejects(prepareClaudeArgs(args, r.config), /UUID/);
   assert.equal(await r.send('unknown'), 409);
   const id = (await prepareClaudeArgs([], r.config))[1]!;
   assert.equal(await r.send(id), 200);
+  // A fork gets its own registered ID, whichever way the caller asked for it.
+  const forked = await prepareClaudeArgs(['--resume', id, '--fork-session'], r.config);
+  assert.equal(forked[0], '--session-id'); assert.notEqual(forked[1], id);
+  assert.equal(await r.send(forked[1]!), 200);
   for (const messages of [[{ role: 'user', content: 'compact' }], [{ role: 'user', content: [{ type: 'tool_result', content: 'subrequest' }] }]]) assert.equal(await r.send(id, { messages }), 200);
-  assert.deepEqual(r.hits, ['Bearer fake-a', 'Bearer fake-a', 'Bearer fake-a']);
+  assert.deepEqual(r.hits, ['Bearer fake-a', 'Bearer fake-a', 'Bearer fake-a', 'Bearer fake-a']);
 });
 
 for (const damage of ['missing ledger', 'invalid JSON', 'wrong root', 'wrong entry', 'unreadable ledger', 'missing marker', 'partial creation'] as const) {
