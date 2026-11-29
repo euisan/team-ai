@@ -162,7 +162,6 @@ async function initializeSessionStore(): Promise<void> {
 }
 
 // Only the authenticated relay control handler calls this for client launches.
-// Callers cannot register a chosen conversation ID.
 export function issueClaudeSession(group?: string): Promise<string> {
   const path = paths().sessions;
   return serialized(path, async () => {
@@ -173,6 +172,43 @@ export function issueClaudeSession(group?: string): Promise<string> {
     ledger[id] = group === undefined ? 'pending' : { state: 'pending', group };
     await atomicWrite(ledgerPathFor(path), ledger);
     return id;
+  });
+}
+
+// The conversation ID a launcher passes to Claude Code with --session-id. Claude
+// Code requires a UUID; the relay keys its registration by the literal text the
+// client then sends as the request header, so nothing is normalised.
+export function claudeSessionUuid(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const id = raw.trim();
+  return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? id : null;
+}
+
+export type RegisterOutcome =
+  | { status: 'registered' | 'pending'; group?: string }
+  | { status: 'already_bound'; group?: string };
+
+// Registers a conversation ID that a launcher named with --session-id, as
+// pending: its first request binds it to an account exactly like a relay-issued
+// ID. A conversation that is already bound keeps its binding and is served on
+// that account through the ordinary dispatch path; registration never moves it,
+// and no second registration is written for it. Repeating the same registration
+// (or launching a pending ID twice) changes nothing.
+export function registerClaudeSession(sessionId: string, group?: string): Promise<RegisterOutcome> {
+  if (claudeSessionUuid(sessionId) === null) throw new Error('Invalid Claude session ID: a UUID is required');
+  const path = paths().sessions;
+  return serialized(path, async () => {
+    const { bindings, ledger, fresh } = await readSessionStore();
+    const bound = bindings[sessionId];
+    if (bound) return { status: 'already_bound', ...(bound.group === undefined ? {} : { group: bound.group }) };
+    const recorded = ledger[sessionId];
+    if (recorded !== undefined) return { status: 'pending', ...(typeof recorded === 'string' ? {} : { group: recorded.group }) };
+    if (fresh) await initializeSessionStore();
+    ledger[sessionId] = group === undefined ? 'pending' : { state: 'pending', group };
+    // The registration is the authorization the first request consumes, so it
+    // is written before the launcher is told it may start Claude.
+    await atomicWrite(ledgerPathFor(path), ledger);
+    return { status: 'registered', ...(group === undefined ? {} : { group }) };
   });
 }
 

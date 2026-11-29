@@ -259,6 +259,8 @@ Usage:
   teamai claude [--group NAME] [--account REF] [CLAUDE_ARGS...]
                                        Start a relayed Claude Code session
                                        TEAMAI_GROUP and TEAMAI_ACCOUNT supply defaults
+                                       A --session-id UUID is registered and kept;
+                                       --fork-session gets a registered new ID
   teamai codex [CODEX_ARGS...]         Start a relayed Codex session
   teamai session [CLIENT_ARGS...]      Choose Claude or Codex interactively
   teamai login [claude|codex]          Claude: the browser callback, or paste the
