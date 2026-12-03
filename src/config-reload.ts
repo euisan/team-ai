@@ -65,10 +65,12 @@ export function checkAccounts(value: unknown): StoredAccount[] {
 // What changed that only a restart can apply.
 function restartOnly(running: TeamAIConfig, next: TeamAIConfig): string[] {
   const changed = (a: unknown, b: unknown): boolean => JSON.stringify(a) !== JSON.stringify(b);
+  const agyEnabled = (config: TeamAIConfig): boolean => config.warmup?.agy === true && config.warmup.enabled !== false;
   return [
     changed(running.proxy, next.proxy) ? 'proxy' : '',
     changed(running.switchThreshold, next.switchThreshold) ? 'switchThreshold' : '',
     changed(running.maxConcurrentPerAccount, next.maxConcurrentPerAccount) ? 'maxConcurrentPerAccount' : '',
+    changed(agyEnabled(running), agyEnabled(next)) ? 'Antigravity keep-warm' : '',
   ].filter(Boolean).map((key) => `${key} changed — applies after teamai restart`);
 }
 

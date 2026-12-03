@@ -235,9 +235,10 @@ Anthropic의 프로필 엔드포인트는 구독 상태와 등급은 주지만 �
 | `proxy.controlPort` | `3556` | TUI가 통신하는 제어 채널. |
 | `proxy.clientToken` | 자동 생성 | 릴레이되는 모든 클라이언트가 보내야 하는 로컬 토큰. |
 | `switchThreshold` | `0.98` | 이 사용률을 넘으면 해당 계정을 더 이상 선택하지 않음. |
-| `warmup.enabled` | `true` | 이벤트 기반 Codex 및 Claude keep-warm. `false`이면 둘 다 비활성화. |
+| `warmup.enabled` | `true` | See [keep-warm settings in English](README.md#configuration). |
 | `warmup.claude` | `true` | Claude 계정 keep-warm 활성화 여부. `false`이면 Claude keep-warm 비활성화. |
 | `warmup.codex` | `true` | Codex 계정 keep-warm 활성화 여부. `false`이면 Codex keep-warm 비활성화. |
+| `warmup.agy` | `false` | This setting is awaiting translation. See [Antigravity keep-warm](README.md#antigravity-keep-warm). |
 | `maxConcurrentPerAccount` | `16` | 계정당 동시 처리 요청 수. `0`이면 무제한. |
 | `routing.balance` | `"pacing"` | 같은 우선순위 Claude 계정의 정렬 방식: `pacing`(주간 진도, 위 설명) 또는 `level`(덜 찬 창 순, 10% 단위). Codex는 항상 주간 pacing을 사용합니다. 그 밖의 값이면 이유를 남기고 기동을 멈추며, 대시보드는 `pacing` 순서로 그립니다. |
 | `codexResetCredits` | `false` | Codex 리셋 크레딧 자동 사용. |

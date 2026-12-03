@@ -296,6 +296,14 @@ If more requests arrive at once than the fleet's combined per-account concurrenc
 
 Anthropic's profile endpoint exposes subscription status and tier, but no current billing-period end. Profile state is refreshed at server startup and every six hours.
 
+### Antigravity keep-warm
+
+Set `warmup.agy` to `true` in `config.json` and restart TeamAI to enable the local Antigravity warmer. Enable it when TeamAI is the only process warming these windows. The daemon runs the signed-in `agy` on its `PATH` directly, outside the relay and its account pools. `externalUsage` controls dashboard readings separately.
+
+TeamAI reads `agy usage --json` and tracks the Gemini Models and Claude and GPT models five-hour windows independently. A full quota near five hours is checked again after 30 seconds. A reset that moves forward with the clock indicates an unopened window. A fixed reset indicates an open window, even at full quota. Missing or invalid resets, including the Unix epoch, are treated as unknown and retried with backoff.
+
+For each confirmed unopened window, `agy -p` asks for a one-word reply in an empty directory using `gemini-4-hydrogen-low` or `gpt-oss-120b-medium`, respectively. Six minutes later TeamAI reads usage again and logs `window confirmed open` only when the new reading shows an open window. The same retry and give-up schedule as above applies, and each observed open window is checked again ten seconds after its reset. The server log identifies Gemini as `agy #1` and Claude and GPT as `agy #2`.
+
 ## Claude account groups
 
 Define optional groups in the existing `config.json`, using Claude account labels or ids from `teamai accounts claude`. An account may belong to several groups:
@@ -348,9 +356,10 @@ written back. A lock left by a process that died is taken over.
 | `proxy.controlPort` | `3556` | Control channel the TUI talks to. |
 | `proxy.clientToken` | generated | Local token every relayed client must send. |
 | `switchThreshold` | `0.98` | Usage ratio above which an account stops being selected. |
-| `warmup.enabled` | `true` | Event-driven Codex and Claude keep-warm; `false` disables both. |
+| `warmup.enabled` | `true` | Master switch for all keep-warm providers. |
 | `warmup.claude` | `true` | Enable keep-warm for Claude accounts; `false` disables Claude keep-warm. |
 | `warmup.codex` | `true` | Enable keep-warm for Codex accounts; `false` disables Codex keep-warm. |
+| `warmup.agy` | `false` | Enable keep-warm for the signed-in local Antigravity CLI. Changes take effect after a restart. |
 | `maxConcurrentPerAccount` | `16` | In-flight requests allowed per account. `0` means unlimited. |
 | `routing.balance` | `"pacing"` | How equal-priority Claude accounts are ordered: `pacing` (weekly progress, see above) or `level` (least-full windows in 10% steps). Codex always uses weekly pacing. Anything else stops startup with the reason; the dashboard then draws the `pacing` order. |
 | `codexCapacityEnabled` | `true` | Retry Codex upstream model-capacity failures transparently. |

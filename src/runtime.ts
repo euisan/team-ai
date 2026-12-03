@@ -7,6 +7,7 @@ import { claudeWarmToken } from './claude-warm-auth.js';
 import { handleClaudeSessionAdopt, handleClaudeSessionControl, handleClaudeSessionRegister } from './claude-session-control.js';
 import { AccountPool } from './account-pool.js';
 import { ActivityLog } from './activity.js';
+import { createAgyWarmer } from './agy-warm.js';
 import { BodyBudget, bodyTimeoutMs, createProxy, maxBodyBytes, maxInflightBodyBytes, secureEqual, type BodyOptions } from './proxy.js';
 import { handleResetCreditControl } from './reset-credit-control.js';
 import { resetCreditSettings } from './reset-credits.js';
@@ -244,6 +245,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
   const codexPool = pools.find((pool) => pool.provider.id === 'codex');
   const claudePool = pools.find((pool) => pool.provider.id === 'claude');
   const warmupEnabled = config.warmup?.enabled !== false;
+  const traceWarm = (line: string): void => console.log(`${new Date().toISOString()} [TeamAI] keep-warm ${line}`);
   const codexWarmer = background && codexPool && warmupEnabled && config.warmup?.codex !== false
     ? new Warmer(codexPool, {
         providerId: 'codex',
@@ -253,7 +255,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
         switchThreshold: config.switchThreshold,
         refreshUsage: (account) => codexPool.refreshUsageAccount(account as typeof codexPool.accounts[number]).then(() => { persist(); }),
         log: (message) => persist(message),
-        trace: (line) => console.log(`${new Date().toISOString()} [TeamAI] keep-warm ${line}`),
+        trace: traceWarm,
       })
     : null;
   const claudeWarmer = background && claudePool && warmupEnabled && config.warmup?.claude !== false
@@ -267,11 +269,15 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
         getProbeTemplate: () => claudePool.getProbeTemplate(),
         refreshUsage: (account) => claudePool.refreshUsageAccount(account as typeof claudePool.accounts[number]).then(() => { persist(); }),
         log: (message) => persist(message),
-        trace: (line) => console.log(`${new Date().toISOString()} [TeamAI] keep-warm ${line}`),
+        trace: traceWarm,
       })
     : null;
   if (codexWarmer && codexPool) { codexPool.setChangeListener((account) => codexWarmer.onAccountChanged(account)); codexWarmer.start(); }
   if (claudeWarmer && claudePool) { claudePool.setChangeListener((account) => claudeWarmer.onAccountChanged(account)); claudeWarmer.start(); }
+  const agyWarmer = background && warmupEnabled && config.warmup?.agy === true
+    ? createAgyWarmer({ log: (message) => persist(message), trace: traceWarm })
+    : null;
+  agyWarmer?.start();
   usageRefresher?.start();
   reloaded = (result) => {
     const line = (['claude', 'codex'] as const).map((id) => { const c = result.accounts[id]; return c ? `${id} +${c.added} -${c.removed}${c.retired ? ` (${c.retired} finishing)` : ''}` : ''; }).filter(Boolean).join(', ');
@@ -322,6 +328,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
     usageRefresher?.stop();
     codexWarmer?.stop();
     claudeWarmer?.stop();
+    agyWarmer?.stop();
     for (const timer of timers) clearTimeout(timer); if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     const drained = Promise.all(servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
     await Promise.race([drained, new Promise<void>((resolve) => setTimeout(resolve, DRAIN_MS).unref())]);
