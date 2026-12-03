@@ -304,7 +304,9 @@ TeamAI reads `agy usage --json` and tracks the Gemini Models and Claude and GPT 
 
 At exactly 0% usage with a missing, invalid or past reset, TeamAI treats the window as unopened and sends at most one such probe per group every five hours. An increase in usage confirms opening when the reset remains unknown. Without either signal, TeamAI logs `sent, unconfirmed` and backs off usage checks. Nonzero usage with an unknown reset otherwise backs off without a probe.
 
-For each window judged unopened, `agy -p` asks for a one-word reply in an empty directory using `gemini-4-hydrogen-low` or `gpt-oss-120b-medium`, respectively. Six minutes later TeamAI reads usage again and logs `window confirmed open` only when the new reading shows an open window. The same retry and give-up schedule as above applies when reset times are known, and each observed open window with a known reset is checked again ten seconds after its reset. The server log identifies Gemini as `agy #1` and Claude and GPT as `agy #2`.
+At startup TeamAI reads `agy models` and picks the first available ID in each group's preference order. The Gemini group prefers `gemini-4-hydrogen-low` followed by `gemini-4-neon-low`. The Claude and GPT group prefers `claude-sonnet-5-5-low` followed by `claude-opus-5-5-low`. If none of a group's candidates is listed, TeamAI logs `no warm-up model available` and skips that group. An `invalid model selection` error also stops warming that group until TeamAI restarts.
+
+For each window judged unopened, `agy -p` asks the selected model for a one-word reply in an empty directory. Six minutes later TeamAI reads usage again and logs `window confirmed open` only when the new reading shows an open window. The same retry and give-up schedule as above applies to other prompt failures when reset times are known, and each observed open window with a known reset is checked again ten seconds after its reset. The server log identifies Gemini as `agy #1` and Claude and GPT as `agy #2`.
 
 ## Claude account groups
 

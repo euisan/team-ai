@@ -225,7 +225,7 @@ Anthropic のプロフィールエンドポイントはサブスクリプショ�
 | `warmup.enabled` | `true` | See [keep-warm settings in English](README.md#configuration). |
 | `warmup.claude` | `true` | Claude アカウントの keep-warm（未翻訳・英語版参照）。`false` で無効化。 |
 | `warmup.codex` | `true` | Codex アカウントの keep-warm。`false` で無効化。 |
-| `warmup.agy` | `false` | This setting is awaiting translation. See [Antigravity keep-warm](README.md#antigravity-keep-warm). |
+| `warmup.agy` | `false` | This setting and its model selection behavior are awaiting translation. See [Antigravity keep-warm](README.md#antigravity-keep-warm). |
 | `maxConcurrentPerAccount` | `16` | 1 アカウントあたりに許可される同時実行リクエスト数。`0` で無制限。 |
 | `routing.balance` | `"pacing"` | 同じ優先度の Claude アカウントの並べ方：`pacing`（週次ペース、上記）または `level`（空いているウィンドウ順、10% 刻み）。Codex は常に週次ペースを使います。 |
 | `codexResetCredits` | `false` | Codex リセットクレジットの自動消費。 |
