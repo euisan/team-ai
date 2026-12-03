@@ -18,7 +18,9 @@ const CODEX_SESSION_WINDOW_MS = 300 * 60_000;
 // is a genuinely new window or a running one rounded down to 0.00%.
 export const WINDOW_START_TOLERANCE_MS = 5 * 60_000;
 
-type WarmAccount = {
+type WarmWindow = { usage: number | null; resetsAt: number | null; open?: boolean };
+
+export type WarmAccount = {
   enabled?: boolean;
   error?: string | null;
   cooldownUntil?: number | null;
@@ -26,7 +28,7 @@ type WarmAccount = {
   resetsAt?: number | null;
   measuredAt?: number | null;
   usageRequestedAt?: number | null;
-  windows?: Record<string, { usage: number | null; resetsAt: number | null }>;
+  windows?: Record<string, WarmWindow>;
   quota?: Record<string, unknown>;
   warmRetryAt?: number | null;
   warmGaveUp?: boolean;
@@ -43,6 +45,7 @@ function quotaOf(account: WarmAccount): Record<string, unknown> {
     codex5hAdvertised: Boolean(primary),
     unified5h: primary?.usage ?? null,
     unified5hReset: primary?.resetsAt ?? null,
+    windowOpen: primary?.open,
     unified7d: secondary?.usage ?? null,
     unified7dReset: secondary?.resetsAt ?? null,
     codexUsageAt: account.measuredAt,
@@ -55,6 +58,7 @@ export function windowOpen(account: WarmAccount, now: number): boolean { return 
 
 function windowRunning(quota: Record<string, unknown>, now: number): boolean {
   if (typeof quota.unified5hReset !== 'number' || quota.unified5hReset <= now) return false;
+  if (typeof quota.windowOpen === 'boolean') return quota.windowOpen;
   if (typeof quota.unified5h !== 'number') return false;
   if (quota.unified5h > 0) return true;
   if (quota.unified5h !== 0) return false;
@@ -80,6 +84,7 @@ export function warmEligibility(account: WarmAccount | null | undefined, now: nu
   if (quota.codex5hAdvertised !== true) return no('no-5h-window');
   if (weeklyExhausted(quota, now, switchThreshold)) return no('weekly-exhausted');
   if (windowRunning(quota, now)) return no('window-running');
+  if (quota.windowOpen === false && typeof quota.unified5hReset === 'number' && quota.unified5hReset <= now) return no('awaiting-usage');
   const usageAt = typeof quota.codexUsageRequestedAt === 'number' ? quota.codexUsageRequestedAt : typeof quota.codexUsageAt === 'number' ? quota.codexUsageAt : null;
   if (usageAt == null || usageAt < usageSince || (typeof account.warmedAt === 'number' && usageAt <= account.warmedAt)) return no('awaiting-usage');
   if (quota.unified5h !== 0) return no('awaiting-usage');

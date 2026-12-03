@@ -222,9 +222,10 @@ Anthropic のプロフィールエンドポイントはサブスクリプショ�
 | `proxy.controlPort` | `3556` | TUI が通信する制御チャネル。 |
 | `proxy.clientToken` | 自動生成 | リレーされるすべてのクライアントが送る必要のあるローカルトークン。 |
 | `switchThreshold` | `0.98` | この使用率を超えたアカウントは選択されなくなります。 |
-| `warmup.enabled` | `true` | Codex および Claude のイベント駆動 keep-warm。`false` で両方を無効化。 |
+| `warmup.enabled` | `true` | See [keep-warm settings in English](README.md#configuration). |
 | `warmup.claude` | `true` | Claude アカウントの keep-warm（未翻訳・英語版参照）。`false` で無効化。 |
 | `warmup.codex` | `true` | Codex アカウントの keep-warm。`false` で無効化。 |
+| `warmup.agy` | `false` | This setting is awaiting translation. See [Antigravity keep-warm](README.md#antigravity-keep-warm). |
 | `maxConcurrentPerAccount` | `16` | 1 アカウントあたりに許可される同時実行リクエスト数。`0` で無制限。 |
 | `routing.balance` | `"pacing"` | 同じ優先度の Claude アカウントの並べ方：`pacing`（週次ペース、上記）または `level`（空いているウィンドウ順、10% 刻み）。Codex は常に週次ペースを使います。 |
 | `codexResetCredits` | `false` | Codex リセットクレジットの自動消費。 |

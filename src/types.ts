@@ -45,10 +45,8 @@ export interface TeamAIConfig {
     bodyTimeoutMs?: number;
   };
   switchThreshold: number;
-  // Codex and Claude keep-warm. The warmer is event-driven; disabling it stops all
-  // timers and requests. Kept as one setting so measurement and window starts
-  // cannot drift apart.
-  warmup?: { enabled?: boolean; claude?: boolean; codex?: boolean };
+  // Keep-warm for relayed accounts and the local Antigravity CLI.
+  warmup?: { enabled?: boolean; claude?: boolean; codex?: boolean; agy?: boolean };
   maxConcurrentPerAccount: number;
   // How accounts of equal priority are ordered: 'pacing' (default) puts the
   // account furthest behind a straight weekly line first; 'level' the one with

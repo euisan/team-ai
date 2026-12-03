@@ -222,9 +222,10 @@ Anthropic 的资料接口会暴露订阅状态和等级，但不提供当前计�
 | `proxy.controlPort` | `3556` | TUI 通信所用的控制通道。 |
 | `proxy.clientToken` | 自动生成 | 每个被中继的客户端都必须发送的本地令牌。 |
 | `switchThreshold` | `0.98` | 用量比例超过该值后，该账号不再被选中。 |
-| `warmup.enabled` | `true` | Codex 与 Claude 事件驱动 keep-warm；`false` 两者均禁用。 |
+| `warmup.enabled` | `true` | See [keep-warm settings in English](README.md#configuration). |
 | `warmup.claude` | `true` | 启用 Claude 账号 keep-warm（待翻译，见英文说明）；`false` 禁用。 |
 | `warmup.codex` | `true` | 启用 Codex 账号 keep-warm；`false` 禁用。 |
+| `warmup.agy` | `false` | This setting is awaiting translation. See [Antigravity keep-warm](README.md#antigravity-keep-warm). |
 | `maxConcurrentPerAccount` | `16` | 每个账号允许的并发在途请求数。设为 `0` 表示无限制。 |
 | `routing.balance` | `"pacing"` | 同一优先级 Claude 账号的排序方式：`pacing`（每周进度，见上文）或 `level`（窗口最空者优先，按 10% 分档）。Codex 始终使用每周节奏。 |
 | `codexResetCredits` | `false` | 自动消费 Codex 重置额度。 |
