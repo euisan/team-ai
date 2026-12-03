@@ -10,9 +10,10 @@ const run = promisify(execFile);
 const WINDOW_MS = 5 * 60 * 60_000;
 const SAMPLE_INTERVAL_MS = 30_000;
 const SAMPLE_TOLERANCE_MS = 15_000;
+const INVALID_MODEL = 'invalid model selection';
 const GROUPS = [
-  { id: 'gemini', label: 'Gemini Models', model: 'gemini-4-hydrogen-low' },
-  { id: '3p', label: 'Claude and GPT models', model: 'gpt-oss-120b-medium' },
+  { id: 'gemini', label: 'Gemini Models', models: ['gemini-4-hydrogen-low', 'gemini-4-neon-low'] },
+  { id: '3p', label: 'Claude and GPT models', models: ['claude-sonnet-5-5-low', 'claude-opus-5-5-low'] },
 ] as const;
 
 type Bucket = { id?: unknown; window?: unknown; remaining_fraction?: unknown; reset_time?: unknown };
@@ -48,14 +49,17 @@ async function agy(args: string[], { timeoutMs, signal }: WarmSpec, cwd?: string
   }
 }
 
-async function warm(model: string, spec: WarmSpec): Promise<number> {
+async function warm(model: string, spec: WarmSpec): Promise<number | typeof INVALID_MODEL> {
   const cwd = await mkdtemp(join(tmpdir(), 'teamai-agy-warm-'));
   try {
     const output = await agy(['-p', 'Reply OK.', '--model', model, '--output-format', 'json', '--disable-slash-commands'], spec, cwd);
     return (JSON.parse(output) as UsageOutput | null)?.status === 'SUCCESS' ? 0 : 1;
   } catch (error) {
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === 'number') return code;
+    const failure = error as { code?: unknown; stdout?: string; stderr?: string };
+    if (typeof failure.code === 'number') {
+      if (/invalid model selection/i.test(`${failure.stderr}\n${failure.stdout}`)) return INVALID_MODEL;
+      return failure.code;
+    }
     throw error;
   } finally {
     await rm(cwd, { recursive: true, force: true });
@@ -67,24 +71,46 @@ export function createAgyWarmer(options: Options = {}): Warmer {
   const groups = GROUPS.map((group) => ({
     ...group,
     account: { id: group.id, label: group.label } as WarmAccount & { id: string; label: string },
+    model: undefined as string | undefined,
+    modelError: null as string | null,
     candidate: null as ResetSample | null,
     readFailures: 0,
     unknownResetRetryAt: -Infinity,
     sentAt: null as number | null,
   }));
   let pending: { signal: AbortSignal; read: Promise<Sample> } | undefined;
+  let modelsReadSignal: AbortSignal | undefined;
 
   async function readUsage(signal: AbortSignal): Promise<Sample> {
-    const requestedAt = now();
+    const spec = { timeoutMs: options.usageTimeoutMs ?? 20_000, signal };
+    let requestedAt = now();
+    let command = 'models';
     try {
-      const text = await agy(['usage', '--json'], { timeoutMs: options.usageTimeoutMs ?? 20_000, signal });
+      // Share discovery between groups and keep the selection until the warmer restarts.
+      if (modelsReadSignal !== signal) {
+        const catalog = await agy(['models'], spec);
+        if (signal.aborted) return { requestedAt, groups: [] };
+        const ids = new Set<string>();
+        for (const line of catalog.split(/\r?\n/)) {
+          const [id, name] = line.split('\t');
+          if (id && name) ids.add(id);
+        }
+        for (const group of groups) {
+          group.model = group.models.find((id) => ids.has(id));
+          group.modelError = group.model ? null : 'no warm-up model available';
+        }
+        modelsReadSignal = signal;
+      }
+      command = 'usage';
+      requestedAt = now();
+      const text = await agy(['usage', '--json'], spec);
       const result = JSON.parse(text) as UsageOutput | null;
       if (result?.status === 'SUCCESS' && result.command?.name === 'usage' && Array.isArray(result.command.data?.groups)) {
         return { requestedAt, groups: result.command.data.groups };
       }
     } catch (error) {
       const failure = error as NodeJS.ErrnoException;
-      const reason = failure.code === 'ENOENT' ? 'agy not found' : failure.code === 'ETIMEDOUT' ? 'agy usage timed out' : 'agy usage failed';
+      const reason = failure.code === 'ENOENT' ? 'agy not found' : failure.code === 'ETIMEDOUT' ? `agy ${command} timed out` : `agy ${command} failed`;
       return { requestedAt, groups: [], error: reason };
     }
     return { requestedAt, groups: [], error: 'unrecognized agy usage response' };
@@ -96,12 +122,21 @@ export function createAgyWarmer(options: Options = {}): Warmer {
     requireConfirmation: true,
     warmFn: async (account, spec) => {
       const group = groups.find((entry) => entry.account === account)!;
+      if (!group.model) return { code: 1, reason: 'no warm-up model available' };
       // Reserve the attempt before spawning in case the prompt was sent but its exit failed.
       if (account.windows?.primary?.resetsAt === null) group.unknownResetRetryAt = now() + WINDOW_MS;
       group.sentAt = null;
-      const code = await warm(group.model, spec);
-      if (code === 0 && !spec.signal.aborted) group.sentAt = now();
-      return code;
+      const result = await warm(group.model, spec);
+      if (spec.signal.aborted) return 1;
+      if (result === INVALID_MODEL) {
+        // Clear eligibility so the scheduler leaves this group idle until discovery runs again.
+        group.modelError = result;
+        account.error = result;
+        account.cooldownUntil = null;
+        return { code: 1, reason: result, transient: false };
+      }
+      if (result === 0) group.sentAt = now();
+      return result;
     },
     refreshUsage: async (account, signal) => {
       const group = groups.find((entry) => entry.account === account)!;
@@ -111,6 +146,12 @@ export function createAgyWarmer(options: Options = {}): Warmer {
       }
       const sample = await pending.read;
       if (signal.aborted) return;
+      if (modelsReadSignal === signal && group.modelError) {
+        account.error = group.modelError;
+        account.cooldownUntil = null;
+        account.windows = {};
+        return;
+      }
       const { requestedAt } = sample;
       const row = sample.groups.find((entry) => entry?.name === group.label);
       const primary = quota(row, `${group.id}-5h`, '5h', requestedAt);

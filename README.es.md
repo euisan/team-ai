@@ -294,7 +294,7 @@ Cada cambio en `config.json` o `credentials.json` vuelve a leer el archivo y lo 
 | `warmup.enabled` | `true` | See [keep-warm settings in English](README.md#configuration). |
 | `warmup.claude` | `true` | Habilita keep-warm para cuentas de Claude (pendiente de traducir, ver inglés); `false` lo desactiva. |
 | `warmup.codex` | `true` | Habilita keep-warm para cuentas de Codex; `false` lo desactiva. |
-| `warmup.agy` | `false` | This setting is awaiting translation. See [Antigravity keep-warm](README.md#antigravity-keep-warm). |
+| `warmup.agy` | `false` | This setting and its model selection behavior are awaiting translation. See [Antigravity keep-warm](README.md#antigravity-keep-warm). |
 | `maxConcurrentPerAccount` | `16` | Solicitudes en curso permitidas por cuenta. `0` significa sin límite. |
 | `routing.balance` | `"pacing"` | Cómo se ordenan las cuentas Claude de igual prioridad: `pacing` (ritmo semanal, ver arriba) o `level` (ventanas menos llenas, en pasos del 10 %). Codex siempre usa el ritmo semanal. |
 | `codexResetCredits` | `false` | Consumir créditos de reinicio de Codex automáticamente. |

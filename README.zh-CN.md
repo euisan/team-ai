@@ -225,7 +225,7 @@ Anthropic 的资料接口会暴露订阅状态和等级，但不提供当前计�
 | `warmup.enabled` | `true` | See [keep-warm settings in English](README.md#configuration). |
 | `warmup.claude` | `true` | 启用 Claude 账号 keep-warm（待翻译，见英文说明）；`false` 禁用。 |
 | `warmup.codex` | `true` | 启用 Codex 账号 keep-warm；`false` 禁用。 |
-| `warmup.agy` | `false` | This setting is awaiting translation. See [Antigravity keep-warm](README.md#antigravity-keep-warm). |
+| `warmup.agy` | `false` | This setting and its model selection behavior are awaiting translation. See [Antigravity keep-warm](README.md#antigravity-keep-warm). |
 | `maxConcurrentPerAccount` | `16` | 每个账号允许的并发在途请求数。设为 `0` 表示无限制。 |
 | `routing.balance` | `"pacing"` | 同一优先级 Claude 账号的排序方式：`pacing`（每周进度，见上文）或 `level`（窗口最空者优先，按 10% 分档）。Codex 始终使用每周节奏。 |
 | `codexResetCredits` | `false` | 自动消费 Codex 重置额度。 |

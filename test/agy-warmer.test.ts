@@ -13,7 +13,15 @@ const FIVE_HOURS = 5 * 60 * 60_000;
 const SAMPLE_MS = 30_000;
 const CONFIRM_MS = WINDOW_START_TOLERANCE_MS + 60_000;
 const GEMINI = 'gemini-4-hydrogen-low';
-const THIRD_PARTY = 'gpt-oss-120b-medium';
+const GEMINI_FALLBACK = 'gemini-4-neon-low';
+const THIRD_PARTY = 'claude-sonnet-5-5-low';
+const THIRD_PARTY_FALLBACK = 'claude-opus-5-5-low';
+const MODEL_ROWS = [
+  `${GEMINI_FALLBACK}\tGemini 4 Neon (Low)`,
+  `${GEMINI}\tGemini 4 Hydrogen (Low)`,
+  `${THIRD_PARTY_FALLBACK}\tClaude Opus 5.5 (Low)`,
+  `${THIRD_PARTY}\tClaude Sonnet 5.5 (Low)`,
+];
 
 const fakeAgy = `#!${process.execPath}
 const fs = require('node:fs');
@@ -22,7 +30,10 @@ const args = process.argv.slice(2);
 const emit = (value) => console.log(JSON.stringify(value));
 fs.appendFileSync(process.env.TEAMAI_TEST_AGY_CALLS, JSON.stringify(args) + '\\n');
 if (process.env.TEAMAI_PROXY_TOKEN) process.exit(9);
-if (JSON.stringify(args) === '["usage","--json"]') {
+if (JSON.stringify(args) === '["models"]') {
+  if (state.modelsFail) process.exit(1);
+  console.log((state.modelRows ?? ${JSON.stringify(MODEL_ROWS)}).join('\\r\\n'));
+} else if (JSON.stringify(args) === '["usage","--json"]') {
   if (state.read === 'fail') process.exit(1);
   if (state.read === 'hang') return setTimeout(() => {}, 15_000);
   const groups = Object.entries({ gemini: 'Gemini Models', '3p': 'Claude and GPT models' }).map(([id, name]) => {
@@ -35,8 +46,15 @@ if (JSON.stringify(args) === '["usage","--json"]') {
   });
   emit({ status: 'SUCCESS', command: { name: 'usage', data: { groups } } });
 } else {
-  const id = args[3] === '${GEMINI}' ? 'gemini' : args[3] === '${THIRD_PARTY}' ? '3p' : null;
+  const id = {
+    '${GEMINI}': 'gemini', '${GEMINI_FALLBACK}': 'gemini',
+    '${THIRD_PARTY}': '3p', '${THIRD_PARTY_FALLBACK}': '3p',
+  }[args[3]];
   if (!id || fs.readdirSync(process.cwd()).length || args[0] !== '-p' || args[1] !== 'Reply OK.') process.exit(8);
+  if (state[id].warm === 'invalid-model') {
+    console.error('Error: invalid model selection (--model "' + args[3] + '"): model is not recognized');
+    process.exit(1);
+  }
   if (state[id].warm === 'fail') process.exit(1);
   if (state[id].warm === 'hang') return setTimeout(() => {}, 15_000);
   if (state[id].warm !== 'no-effect') fs.writeFileSync(process.env.TEAMAI_TEST_AGY_STATE + '-' + id, String(state.now + ${FIVE_HOURS}));
@@ -44,8 +62,8 @@ if (JSON.stringify(args) === '["usage","--json"]') {
 }
 `;
 
-type Group = { reset?: string | number | null; remaining?: number; warm?: 'fail' | 'hang' | 'no-effect' };
-type State = { now: number; gemini: Group; '3p': Group; read?: 'fail' | 'hang' };
+type Group = { reset?: string | number | null; remaining?: number; warm?: 'fail' | 'hang' | 'no-effect' | 'invalid-model' };
+type State = { now: number; gemini: Group; '3p': Group; read?: 'fail' | 'hang'; modelRows?: string[]; modelsFail?: boolean };
 
 async function fixture(t: TestContext, initial: Partial<State> = {}) {
   const home = process.env.TEAMAI_HOME!;
@@ -114,13 +132,14 @@ async function harness(t: TestContext, initial: Partial<State> = {}, timeoutMs?:
   };
   const prompts = async () => (await fake.calls()).filter((args) => args[0] === '-p').map((args) => args[3]);
   warmer.start();
-  await until(() => warmer.getStatus().accounts, (entries) => entries.every((entry) => entry.nextAt !== null));
+  await until(() => warmer.getStatus().accounts, (entries) => entries.every((entry, i) =>
+    entry.nextAt !== null || lines.includes(`agy #${i + 1}: no warm-up model available`)));
   return { ...fake, status, waitFor, tick, prompts, lines };
 }
 
 test('a sliding reset sends one minimal request and confirms the opened window', async (t) => {
   const h = await harness(t, { '3p': { remaining: 0.5, reset: NOW + 2 * 60 * 60_000 } });
-  assert.deepEqual(await h.calls(), [['usage', '--json']], 'both groups share the first read');
+  assert.deepEqual(await h.calls(), [['models'], ['usage', '--json']], 'both groups share the first model and usage reads');
   await h.tick(SAMPLE_MS);
   const confirming = await h.waitFor('confirming');
   assert.equal(confirming.lastWarmedAt, null);
@@ -138,6 +157,50 @@ test('a sliding reset sends one minimal request and confirms the opened window',
   await h.tick(SAMPLE_MS);
   await h.waitFor('confirming');
   assert.deepEqual(await h.prompts(), [GEMINI, GEMINI]);
+  assert.equal((await h.calls()).filter((args) => args[0] === 'models').length, 1);
+});
+
+test('each group falls back to its next listed model when the preferred ID is absent', async (t) => {
+  const h = await harness(t, { '3p': { reset: null }, modelRows: [MODEL_ROWS[0]!, MODEL_ROWS[2]!] });
+  await h.waitFor('confirming', 1);
+  await h.tick(SAMPLE_MS);
+  await h.waitFor('confirming');
+  assert.deepEqual(await h.prompts(), [THIRD_PARTY_FALLBACK, GEMINI_FALLBACK]);
+});
+
+test('a group with no listed candidate logs the absence and never sends a prompt', async (t) => {
+  const h = await harness(t, { '3p': { reset: null }, modelRows: [MODEL_ROWS[1]!, THIRD_PARTY] });
+  assert.equal(h.status(1).nextAt, null);
+  assert.ok(h.lines.includes('agy #2: no warm-up model available'));
+  assert.ok(!h.lines.includes('agy #2: warm sent'));
+  await h.tick(SAMPLE_MS);
+  await h.waitFor('confirming');
+  assert.deepEqual(await h.prompts(), [GEMINI]);
+});
+
+test('invalid model selection disables retries for that group even with a known reset', async (t) => {
+  const h = await harness(t, { gemini: { reset: NOW + 2 * 60 * 60_000 }, '3p': { warm: 'invalid-model' } });
+  await h.tick(SAMPLE_MS);
+  const rejected = await until(() => h.status(1), (entry) => entry.status === 'error');
+  assert.equal(rejected.error, 'invalid model selection');
+  assert.equal(rejected.nextAt, null);
+  assert.ok(h.lines.includes('agy #2: warm failed: invalid model selection'));
+  await h.tick(WARM_RETRY_MS);
+  await h.tick(WARM_GIVE_UP_MS);
+  assert.deepEqual(await h.prompts(), [THIRD_PARTY]);
+});
+
+test('a failed model read backs off and retries discovery before sending', async (t) => {
+  const h = await harness(t, { modelsFail: true, '3p': { reset: null } });
+  assert.deepEqual(await h.calls(), [['models']]);
+  assert.ok(h.lines.some((line) => line.includes('agy models failed')));
+  h.state.modelsFail = false;
+  await h.tick(WARM_RETRY_MS);
+  await h.waitFor('confirming', 1);
+  assert.deepEqual(await h.calls(), [
+    ['models'], ['models'], ['usage', '--json'],
+    ['-p', 'Reply OK.', '--model', THIRD_PARTY, '--output-format', 'json', '--disable-slash-commands'],
+  ]);
 });
 
 test('a fixed reset at full quota and a partly used window both suppress prompts', async (t) => {
@@ -282,7 +345,7 @@ test('a background relay starts the local warmer when configured', async (t) => 
   assert.deepEqual(await fake.calls(), []);
   const background = await startOnAnyPorts(undefined, { background: true, usageRefresh: false });
   try {
-    assert.deepEqual(await until(fake.calls, (calls) => calls.length > 0), [['usage', '--json']]);
+    assert.deepEqual(await until(fake.calls, (calls) => calls.length >= 2), [['models'], ['usage', '--json']]);
   } finally {
     await background.stop();
   }
