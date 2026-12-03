@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { WARM_RETRY_MAX_MS, WARM_RETRY_MS, WINDOW_START_TOLERANCE_MS, type WarmAccount } from './warm-schedule.js';
+import { WARM_DELAY_AFTER_RESET_MS, WARM_RETRY_MAX_MS, WARM_RETRY_MS, WINDOW_START_TOLERANCE_MS, type WarmAccount } from './warm-schedule.js';
 import { Warmer, type WarmSpec } from './warmer.js';
 
 const run = promisify(execFile);
@@ -28,11 +28,9 @@ function quota(group: QuotaGroup | null | undefined, id: string, window: string,
   const fraction = bucket?.remaining_fraction;
   const reset = bucket?.reset_time;
   if (typeof fraction !== 'number' || !Number.isFinite(fraction) || fraction < 0 || fraction > 1) return null;
-  if (typeof reset !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(reset)) return null;
-  const resetsAt = Date.parse(reset);
+  const resetsAt = typeof reset === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(reset) ? Date.parse(reset) : NaN;
   // Some accounts report the Unix epoch for an unavailable quota bucket.
-  if (!Number.isFinite(resetsAt) || resetsAt <= requestedAt) return null;
-  return { usage: 1 - fraction, resetsAt };
+  return { usage: 1 - fraction, resetsAt: Number.isFinite(resetsAt) && resetsAt > requestedAt ? resetsAt : null };
 }
 
 async function agy(args: string[], { timeoutMs, signal }: WarmSpec, cwd?: string): Promise<string> {
@@ -71,6 +69,8 @@ export function createAgyWarmer(options: Options = {}): Warmer {
     account: { id: group.id, label: group.label } as WarmAccount & { id: string; label: string },
     candidate: null as ResetSample | null,
     readFailures: 0,
+    unknownResetRetryAt: -Infinity,
+    sentAt: null as number | null,
   }));
   let pending: { signal: AbortSignal; read: Promise<Sample> } | undefined;
 
@@ -94,7 +94,15 @@ export function createAgyWarmer(options: Options = {}): Warmer {
     ...options,
     providerId: 'agy',
     requireConfirmation: true,
-    warmFn: (account, spec) => warm(groups.find((group) => group.account === account)!.model, spec),
+    warmFn: async (account, spec) => {
+      const group = groups.find((entry) => entry.account === account)!;
+      // Reserve the attempt before spawning in case the prompt was sent but its exit failed.
+      if (account.windows?.primary?.resetsAt === null) group.unknownResetRetryAt = now() + WINDOW_MS;
+      group.sentAt = null;
+      const code = await warm(group.model, spec);
+      if (code === 0 && !spec.signal.aborted) group.sentAt = now();
+      return code;
+    },
     refreshUsage: async (account, signal) => {
       const group = groups.find((entry) => entry.account === account)!;
       if (pending?.signal !== signal) {
@@ -106,25 +114,37 @@ export function createAgyWarmer(options: Options = {}): Warmer {
       const { requestedAt } = sample;
       const row = sample.groups.find((entry) => entry?.name === group.label);
       const primary = quota(row, `${group.id}-5h`, '5h', requestedAt);
-      const remainingMs = primary ? primary.resetsAt - requestedAt : Infinity;
-      if (!primary || remainingMs > WINDOW_MS + WINDOW_START_TOLERANCE_MS) {
+      const reset = primary?.resetsAt ?? null;
+      const remainingMs = reset === null ? Infinity : reset - requestedAt;
+      const confirming = group.sentAt !== null && requestedAt > group.sentAt && requestedAt < group.sentAt + WINDOW_MS;
+      const usageIncreased = confirming && reset === null && primary != null && primary.usage > 0;
+      const canProbe = !confirming && requestedAt >= group.unknownResetRetryAt && primary?.usage === 0;
+      const unknown = reset === null ? !usageIncreased && !canProbe : remainingMs > WINDOW_MS + WINDOW_START_TOLERANCE_MS;
+      if (!primary || unknown) {
         const delay = Math.min(WARM_RETRY_MAX_MS, WARM_RETRY_MS * 2 ** Math.min(group.readFailures++, 16));
         group.candidate = null;
-        account.error = sample.error ?? 'window unknown';
+        const reason = sample.error ?? 'window unknown';
+        account.error = confirming && reset === null ? `sent, unconfirmed (${reason})` : reason;
         account.cooldownUntil = now() + delay;
         account.windows = {};
         return;
       }
 
       group.readFailures = 0;
-      let open = true;
-      if (primary.usage === 0 && remainingMs >= WINDOW_MS - WINDOW_START_TOLERANCE_MS) {
+      let open = reset !== null || usageIncreased;
+      let recheckReset = reset;
+      if (usageIncreased) {
+        options.trace?.(`agy #${groups.indexOf(group) + 1}: usage increased from 0% with reset unknown`);
+        // Give the scheduler a near-term recheck while agy has no reset to report.
+        recheckReset = now() + WARM_RETRY_MS - WARM_DELAY_AFTER_RESET_MS;
+      }
+      if (reset !== null && primary.usage === 0 && remainingMs >= WINDOW_MS - WINDOW_START_TOLERANCE_MS) {
         // At full quota a just-opened window also reads about now + 5h. An
         // unopened window's reset moves with the clock; an open reset stays put.
         const previous = group.candidate;
-        group.candidate = { requestedAt, resetsAt: primary.resetsAt };
+        group.candidate = { requestedAt, resetsAt: reset };
         const elapsed = previous ? requestedAt - previous.requestedAt : 0;
-        const moved = previous ? primary.resetsAt - previous.resetsAt : 0;
+        const moved = previous ? reset - previous.resetsAt : 0;
         if (elapsed < SAMPLE_INTERVAL_MS || (moved !== 0 && Math.abs(moved - elapsed) > SAMPLE_TOLERANCE_MS)) {
           account.error = 'checking window reset';
           account.cooldownUntil = now() + SAMPLE_INTERVAL_MS;
@@ -135,8 +155,9 @@ export function createAgyWarmer(options: Options = {}): Warmer {
         group.candidate = null;
       }
 
+      group.sentAt = null;
       const secondary = quota(row, `${group.id}-weekly`, 'weekly', requestedAt);
-      account.windows = { primary: { ...primary, open }, ...(secondary ? { secondary } : {}) };
+      account.windows = { primary: { usage: primary.usage, resetsAt: recheckReset, open }, ...(secondary?.resetsAt != null ? { secondary } : {}) };
       account.usageRequestedAt = requestedAt;
       account.error = null;
       account.cooldownUntil = null;
