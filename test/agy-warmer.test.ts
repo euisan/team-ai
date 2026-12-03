@@ -29,7 +29,7 @@ if (JSON.stringify(args) === '["usage","--json"]') {
     const window = state[id];
     const marker = process.env.TEAMAI_TEST_AGY_STATE + '-' + id;
     const openedReset = fs.existsSync(marker) ? Number(fs.readFileSync(marker, 'utf8')) : 0;
-    const reset = window.reset ?? (openedReset > state.now ? openedReset : state.now + ${FIVE_HOURS});
+    const reset = window.reset === null ? undefined : window.reset ?? (openedReset > state.now ? openedReset : state.now + ${FIVE_HOURS});
     return { name, buckets: [{ id: id + '-5h', window: '5h', remaining_fraction: window.remaining ?? 1,
       reset_time: typeof reset === 'number' ? new Date(reset).toISOString() : reset }] };
   });
@@ -44,7 +44,7 @@ if (JSON.stringify(args) === '["usage","--json"]') {
 }
 `;
 
-type Group = { reset?: string | number; remaining?: number; warm?: 'fail' | 'hang' | 'no-effect' };
+type Group = { reset?: string | number | null; remaining?: number; warm?: 'fail' | 'hang' | 'no-effect' };
 type State = { now: number; gemini: Group; '3p': Group; read?: 'fail' | 'hang' };
 
 async function fixture(t: TestContext, initial: Partial<State> = {}) {
@@ -119,7 +119,7 @@ async function harness(t: TestContext, initial: Partial<State> = {}, timeoutMs?:
 }
 
 test('a sliding reset sends one minimal request and confirms the opened window', async (t) => {
-  const h = await harness(t);
+  const h = await harness(t, { '3p': { remaining: 0.5, reset: NOW + 2 * 60 * 60_000 } });
   assert.deepEqual(await h.calls(), [['usage', '--json']], 'both groups share the first read');
   await h.tick(SAMPLE_MS);
   const confirming = await h.waitFor('confirming');
@@ -150,8 +150,8 @@ test('a fixed reset at full quota and a partly used window both suppress prompts
   assert.deepEqual(await h.prompts(), []);
 });
 
-test('invalid and epoch resets are unknown; a valid third-party window warms independently', async (t) => {
-  const h = await harness(t, { gemini: { reset: 'unparseable' }, '3p': {} });
+test('used windows with unknown resets back off while valid windows warm independently', async (t) => {
+  const h = await harness(t, { gemini: { remaining: 0.999, reset: 0 }, '3p': {} });
   assert.ok(h.lines.some((line) => line.startsWith('agy #1: window unknown')));
   assert.equal(h.status().nextAt, new Date(NOW + WARM_RETRY_MS).toISOString());
   await h.tick(SAMPLE_MS);
@@ -161,11 +161,71 @@ test('invalid and epoch resets are unknown; a valid third-party window warms ind
   await until(() => h.status(1), (entry) => entry.nextAt === new Date(h.state.now + WARM_RETRY_MS).toISOString());
   assert.equal(h.status(1).status, 'confirming');
   assert.equal(h.status(1).lastWarmedAt, null);
+  assert.ok(h.lines.some((line) => line.startsWith('agy #2: sent, unconfirmed')));
   assert.deepEqual(await h.prompts(), [THIRD_PARTY]);
   h.state['3p'].reset = NOW + FIVE_HOURS;
   await h.tick(WARM_RETRY_MS);
   await h.waitFor('ok', 1);
   assert.deepEqual(await h.prompts(), [THIRD_PARTY]);
+});
+
+for (const [kind, reset] of [
+  ['epoch', 0],
+  ['past', NOW - 60_000],
+  ['missing', null],
+  ['malformed', 'unparseable'],
+] as const) {
+  test(`zero usage probes once and confirms on increased usage with reset type ${kind}`, async (t) => {
+    const h = await harness(t, { gemini: { reset: NOW + 2 * 60 * 60_000 }, '3p': { reset } });
+    const confirming = await h.waitFor('confirming', 1);
+    assert.equal(confirming.lastWarmedAt, null);
+    assert.deepEqual(await h.prompts(), [THIRD_PARTY]);
+    h.state['3p'].remaining = 0.999;
+    await h.tick(CONFIRM_MS);
+    const confirmed = await h.waitFor('ok', 1);
+    assert.equal(confirmed.lastWarmedAt, new Date(NOW).toISOString());
+    assert.equal(confirmed.nextAt, new Date(h.state.now + WARM_RETRY_MS).toISOString());
+    assert.ok(h.lines.includes('agy #2: usage increased from 0% with reset unknown'));
+    assert.ok(h.lines.includes('agy #2: window confirmed open'));
+    assert.deepEqual(await h.prompts(), [THIRD_PARTY]);
+
+    // A fresh zero reading with unknown reset still cannot trigger a second probe.
+    h.state['3p'].remaining = 1;
+    await h.tick(WARM_RETRY_MS);
+    await until(() => h.status(1), (entry) => entry.nextAt === new Date(h.state.now + WARM_RETRY_MS).toISOString());
+    assert.deepEqual(await h.prompts(), [THIRD_PARTY]);
+  });
+}
+
+test('an unconfirmed unknown-reset probe doubles its read backoff and caps resends per group', async (t) => {
+  const h = await harness(t, { gemini: { reset: 0 }, '3p': { reset: 0 } });
+  await h.waitFor('confirming');
+  await h.waitFor('confirming', 1);
+  assert.deepEqual(await h.prompts(), [GEMINI, THIRD_PARTY]);
+
+  let delayMs = CONFIRM_MS;
+  for (const minutes of [10, 20, 40, 60, 60, 60, 60]) {
+    await h.tick(delayMs);
+    delayMs = minutes * 60_000;
+    const nextAt = new Date(h.state.now + delayMs).toISOString();
+    for (const group of [0, 1]) {
+      const status = await until(() => h.status(group), (entry) => entry.nextAt === nextAt);
+      assert.equal(status.status, 'confirming');
+      assert.equal(status.lastWarmedAt, null);
+    }
+    assert.deepEqual(await h.prompts(), [GEMINI, THIRD_PARTY]);
+  }
+  assert.ok(h.lines.some((line) => line.startsWith('agy #2: sent, unconfirmed')));
+  assert.ok(!h.lines.some((line) => line.includes('window confirmed open')));
+
+  await h.tick(delayMs);
+  const retryAt = new Date(h.state.now + WARM_RETRY_MS).toISOString();
+  await until(() => h.status(0), (entry) => entry.nextAt === retryAt);
+  await until(() => h.status(1), (entry) => entry.nextAt === retryAt);
+  await h.tick(WARM_RETRY_MS);
+  await h.waitFor('confirming');
+  await h.waitFor('confirming', 1);
+  assert.deepEqual(await h.prompts(), [GEMINI, THIRD_PARTY, GEMINI, THIRD_PARTY]);
 });
 
 for (const failure of ['fail', 'no-effect'] as const) {
@@ -208,7 +268,7 @@ test('usage failure and timeout back off without sending a prompt', async (t) =>
 });
 
 test('a background relay starts the local warmer when configured', async (t) => {
-  const fake = await fixture(t, { gemini: { remaining: 0.5 } });
+  const fake = await fixture(t, { gemini: { remaining: 0.5 }, '3p': { remaining: 0.5 } });
   await updateConfig((config) => {
     config.warmup = { agy: true, claude: false, codex: false };
     config.externalUsage = { enabled: false };

@@ -300,9 +300,11 @@ Anthropic's profile endpoint exposes subscription status and tier, but no curren
 
 Set `warmup.agy` to `true` in `config.json` and restart TeamAI to enable the local Antigravity warmer. Enable it when TeamAI is the only process warming these windows. The daemon runs the signed-in `agy` on its `PATH` directly, outside the relay and its account pools. `externalUsage` controls dashboard readings separately.
 
-TeamAI reads `agy usage --json` and tracks the Gemini Models and Claude and GPT models five-hour windows independently. A full quota near five hours is checked again after 30 seconds. A reset that moves forward with the clock indicates an unopened window. A fixed reset indicates an open window, even at full quota. Missing or invalid resets, including the Unix epoch, are treated as unknown and retried with backoff.
+TeamAI reads `agy usage --json` and tracks the Gemini Models and Claude and GPT models five-hour windows independently. A full quota near five hours is checked again after 30 seconds. A reset that moves forward with the clock indicates an unopened window. A fixed reset indicates an open window, even at full quota.
 
-For each confirmed unopened window, `agy -p` asks for a one-word reply in an empty directory using `gemini-4-hydrogen-low` or `gpt-oss-120b-medium`, respectively. Six minutes later TeamAI reads usage again and logs `window confirmed open` only when the new reading shows an open window. The same retry and give-up schedule as above applies, and each observed open window is checked again ten seconds after its reset. The server log identifies Gemini as `agy #1` and Claude and GPT as `agy #2`.
+At exactly 0% usage with a missing, invalid or past reset, TeamAI treats the window as unopened and sends at most one such probe per group every five hours. An increase in usage confirms opening when the reset remains unknown. Without either signal, TeamAI logs `sent, unconfirmed` and backs off usage checks. Nonzero usage with an unknown reset otherwise backs off without a probe.
+
+For each window judged unopened, `agy -p` asks for a one-word reply in an empty directory using `gemini-4-hydrogen-low` or `gpt-oss-120b-medium`, respectively. Six minutes later TeamAI reads usage again and logs `window confirmed open` only when the new reading shows an open window. The same retry and give-up schedule as above applies when reset times are known, and each observed open window with a known reset is checked again ten seconds after its reset. The server log identifies Gemini as `agy #1` and Claude and GPT as `agy #2`.
 
 ## Claude account groups
 
