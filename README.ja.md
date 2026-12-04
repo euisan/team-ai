@@ -4,7 +4,7 @@
 
 > **翻訳の遅れについて:** この翻訳は英語版 README の最近の変更（進行中の Activity 表示以降に追加された機能と設定キー）をまだ反映していません。動作と設定は[英語版 README](README.md) を基準にしてください。
 
-> **追加の翻訳待ち:** Codex の上流容量エラー再試行と `codexCapacity*` 設定、Claude keep-warm と `warmup.claude` / `warmup.codex` 設定、および Claude セッション再バインドの詳細、`teamai rebind` と `teamai sessions` コマンド、`claudeRebind` 設定は未翻訳です。手動アカウント変更（`teamai rebind claude … --to`）についても[英語版](README.md#claude-session-pinning-and-resumption)を参照してください。
+> **追加の翻訳待ち:** Codex の上流容量エラー再試行と `codexCapacity*` 設定、Claude keep-warm と `warmup.claude` / `warmup.codex` 設定、および Claude セッション再バインドの詳細、`teamai rebind` と `teamai sessions` コマンド、`claudeRebind` 設定は未翻訳です。自動再バインドに新規セッションと同じアカウント選択を適用する変更と手動アカウント変更（`teamai rebind claude … --to`）については[英語版](README.md#claude-session-pinning-and-resumption)を参照してください。
 
 TeamAI は **Claude Code** と公式 **Codex CLI** のためのローカル多アカウントリレーです。プロバイダーごとに独立したアカウントプールを保持します。Codex CLI の場合は、選ばれたサブスクリプションが利用できない、またはクォータを使い切っている場合に別のアカウントでリクエストを再試行します。Claude Code のセッションは現在のアカウントを `sessions.json` に記録します。自動割り当てのセッションは、キャッシュの失効や共有クォータの枯渇時に移動できます。
 
