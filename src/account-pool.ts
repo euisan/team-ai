@@ -710,14 +710,15 @@ export class AccountPool {
         state.group = existing?.group ?? groups.get(sessionId);
         if (expectedGroup !== undefined && expectedGroup !== state.group) { state.outcome = 'group_mismatch'; return false; }
         if (existing && existing.provider === 'claude') {
-          if (expectedAccount !== undefined && !this.matchesBoundClaudeAccount(existing.accountId, expectedAccount)) {
+          const enforceAccountPin = expectedAccount !== undefined && !existing.ignoreAccountPin;
+          if (enforceAccountPin && !this.matchesBoundClaudeAccount(existing.accountId, expectedAccount)) {
             state.outcome = 'account_mismatch';
             return false;
           }
           if (state.group !== undefined && !this.hasGroup(state.group)) { state.outcome = 'group_unavailable'; return false; }
           state.binding = existing;
           if (existing.explicitAccount !== false) return false;
-          if (expectedAccount !== undefined) {
+          if (enforceAccountPin) {
             state.binding = bindings[sessionId] = { ...existing, explicitAccount: true };
             return;
           }

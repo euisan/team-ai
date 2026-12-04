@@ -591,7 +591,8 @@ async function dispatchClaude(
 
   let boundCredentialId = binding?.credentialId ?? account.credentialId;
   let boundActualAccountId = binding?.actualAccountId ?? account.credential.accountId;
-  let finishCache = binding && cacheRequest && binding.explicitAccount === false ? pool.trackClaudeCache(binding, cacheRequest) : undefined;
+  // Cache activity already in flight can inform the next turn if pin intent changes.
+  let finishCache = binding && cacheRequest ? pool.trackClaudeCache(binding, cacheRequest) : undefined;
   let completed = false;
 
   try {

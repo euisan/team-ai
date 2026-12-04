@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { codexUserId } from './auth.js';
-import type { OAuthCredential, PersistedState, ProviderId, StoredAccount, StoredSessionBinding, StoredSessionBindings, TeamAIConfig } from './types.js';
+import type { ClaudeSessionPinIntent, OAuthCredential, PersistedState, ProviderId, StoredAccount, StoredSessionBinding, StoredSessionBindings, TeamAIConfig } from './types.js';
 
 export function dataDir(): string {
   return process.env.TEAMAI_HOME || join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'teamai');
@@ -301,6 +301,9 @@ export function validateSessionBindings(raw: unknown): StoredSessionBindings {
     }
     if (entry.group !== undefined && (typeof entry.group !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(entry.group))) throw new Error('Corrupt session group');
     if (entry.explicitAccount !== undefined && typeof entry.explicitAccount !== 'boolean') throw new Error('Corrupt session account pin');
+    if (entry.ignoreAccountPin !== undefined && (entry.ignoreAccountPin !== true || entry.explicitAccount !== false || entry.provider !== 'claude')) {
+      throw new Error('Corrupt Claude session account pin override');
+    }
     let rebinds: StoredSessionBinding['rebinds'];
     if (entry.rebinds !== undefined) {
       if (!Array.isArray(entry.rebinds) || entry.provider !== 'claude') throw new Error('Corrupt Claude session move history');
@@ -324,6 +327,7 @@ export function validateSessionBindings(raw: unknown): StoredSessionBindings {
       boundAt: entry.boundAt,
       ...(entry.lastSeenAt === undefined ? {} : { lastSeenAt: entry.lastSeenAt as number }),
       ...(entry.explicitAccount === undefined ? {} : { explicitAccount: entry.explicitAccount }),
+      ...(entry.ignoreAccountPin === true ? { ignoreAccountPin: true } : {}),
       ...(rebinds === undefined ? {} : { rebinds }),
     };
   }
@@ -360,6 +364,28 @@ export function updateSessions(change: (bindings: StoredSessionBindings, pending
     await atomicWrite(path, validated);
     return true;
   });
+}
+
+export async function setClaudeSessionPinIntent(sessionId: string, intent: ClaudeSessionPinIntent, force: boolean): Promise<'ok' | 'missing' | 'pending' | 'force_required'> {
+  let refusal: 'missing' | 'pending' | 'force_required' | undefined;
+  await updateSessions((bindings, pending) => {
+    const binding = bindings[sessionId];
+    if (binding?.provider !== 'claude') {
+      refusal = pending.has(sessionId) ? 'pending' : 'missing';
+      return false;
+    }
+    const pinned = intent === 'pinned';
+    if (!pinned && binding.explicitAccount === true && !force) {
+      refusal = 'force_required';
+      return false;
+    }
+    if (binding.explicitAccount === pinned && (pinned || binding.ignoreAccountPin)) return false;
+    // The ledger continues to prove the same bound session and group.
+    binding.explicitAccount = pinned;
+    if (pinned) delete binding.ignoreAccountPin;
+    else binding.ignoreAccountPin = true;
+  });
+  return refusal ?? 'ok';
 }
 
 // Records that a bound session carried a request, at most once per touch

@@ -3,13 +3,14 @@ import type { AccountPool } from './account-pool.js';
 import { resolveClaudeLaunchSelection } from './claude-account-pin.js';
 import { secureEqual } from './proxy.js';
 import { isLoopback } from './reset-credit-control.js';
-import { adoptableSessionId, claudeSessionUuid, issueClaudeSession, registerClaudeSession } from './storage.js';
-import type { TeamAIConfig } from './types.js';
+import { adoptableSessionId, claudeSessionUuid, issueClaudeSession, registerClaudeSession, setClaudeSessionPinIntent } from './storage.js';
+import type { ClaudeSessionPinIntent, TeamAIConfig } from './types.js';
 
 export const CLAUDE_SESSION_PATH = '/claude/sessions';
 export const CLAUDE_SESSION_REGISTER_PATH = '/claude/sessions/register';
 export const CLAUDE_SESSION_ADOPT_PATH = '/claude/sessions/adopt';
-const ADOPT_BODY_LIMIT = 4096;
+export const CLAUDE_SESSION_REBIND_PATH = '/claude/sessions/rebind';
+const SESSION_BODY_LIMIT = 4096;
 
 export type RegisterReply = {
   sessionId?: string;
@@ -18,8 +19,34 @@ export type RegisterReply = {
   error?: string;
 };
 export type AdoptReply = { sessionId?: string; account?: string; status?: 'adopted' | 'already_bound'; error?: string };
+type RebindReply = { sessionId?: string; intent?: ClaudeSessionPinIntent; error?: string };
 
-function send(res: ServerResponse, status: number, value: AdoptReply | RegisterReply): void { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); }
+function send(res: ServerResponse, status: number, value: AdoptReply | RegisterReply | RebindReply): void { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); }
+
+function allowSessionPost(req: IncomingMessage, res: ServerResponse, token: string): boolean {
+  if (!isLoopback(req.socket.remoteAddress)) { req.resume(); send(res, 403, { error: 'local only' }); return false; }
+  if (!secureEqual(String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''), token)) { req.resume(); send(res, 401, { error: 'Unauthorized' }); return false; }
+  if (req.method !== 'POST') { req.resume(); send(res, 405, { error: 'Use POST' }); return false; }
+  return true;
+}
+
+async function readSessionPost(req: IncomingMessage, res: ServerResponse, expected: string): Promise<Record<string, unknown> | null> {
+  const chunks: Buffer[] = []; let size = 0;
+  try {
+    for await (const chunk of req) {
+      size += (chunk as Buffer).length;
+      if (size > SESSION_BODY_LIMIT) { send(res, 413, { error: 'Request body too large' }); req.resume(); return null; }
+      chunks.push(chunk as Buffer);
+    }
+  } catch {
+    if (!res.destroyed) send(res, 400, { error: 'Could not read request body' });
+    return null;
+  }
+  let body: unknown;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { send(res, 400, { error: `Body must be JSON: ${expected}` }); return null; }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) { send(res, 400, { error: 'Body must be a JSON object' }); return null; }
+  return body as Record<string, unknown>;
+}
 
 // Registration of a conversation ID the launcher was given with --session-id
 // (directly, or supplied by the launcher for a fork). Same gate as issuance:
@@ -30,18 +57,9 @@ function send(res: ServerResponse, status: number, value: AdoptReply | RegisterR
 // re-registered; dispatch then enforces that binding, as for a resume.
 export async function handleClaudeSessionRegister(req: IncomingMessage, res: ServerResponse, pool: AccountPool | undefined, token: string, log: (message: string) => void = () => {}): Promise<boolean> {
   if (new URL(req.url || '/', 'http://localhost').pathname !== CLAUDE_SESSION_REGISTER_PATH) return false;
-  if (!isLoopback(req.socket.remoteAddress)) { req.resume(); send(res, 403, { error: 'local only' }); return true; }
-  if (!secureEqual(String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''), token)) { req.resume(); send(res, 401, { error: 'Unauthorized' }); return true; }
-  if (req.method !== 'POST') { req.resume(); send(res, 405, { error: 'Use POST' }); return true; }
-  const chunks: Buffer[] = []; let size = 0;
-  for await (const chunk of req) {
-    size += (chunk as Buffer).length;
-    if (size > ADOPT_BODY_LIMIT) { send(res, 413, { error: 'Request body too large' }); req.resume(); return true; }
-    chunks.push(chunk as Buffer);
-  }
-  let body: { sessionId?: unknown; group?: unknown };
-  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as typeof body; } catch { send(res, 400, { error: 'Body must be JSON: {"sessionId": "...", "group"?: "..."}' }); return true; }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) { send(res, 400, { error: 'Body must be a JSON object' }); return true; }
+  if (!allowSessionPost(req, res, token)) return true;
+  const body = await readSessionPost(req, res, '{"sessionId": "...", "group"?: "..."}');
+  if (!body) return true;
   const sessionId = claudeSessionUuid(body.sessionId);
   if (!sessionId) { send(res, 400, { error: 'Invalid sessionId: --session-id requires a UUID' }); return true; }
   if (body.group !== undefined && (typeof body.group !== 'string' || !pool?.hasGroup(body.group))) { send(res, 400, { error: 'Unknown Claude group' }); return true; }
@@ -74,18 +92,9 @@ export async function handleClaudeSessionRegister(req: IncomingMessage, res: Ser
 // the actual account id from its own pool, and neither is ever sent back.
 export async function handleClaudeSessionAdopt(req: IncomingMessage, res: ServerResponse, pool: AccountPool | undefined, token: string, log: (message: string) => void = () => {}): Promise<boolean> {
   if (new URL(req.url || '/', 'http://localhost').pathname !== CLAUDE_SESSION_ADOPT_PATH) return false;
-  if (!isLoopback(req.socket.remoteAddress)) { req.resume(); send(res, 403, { error: 'local only' }); return true; }
-  if (!secureEqual(String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''), token)) { req.resume(); send(res, 401, { error: 'Unauthorized' }); return true; }
-  if (req.method !== 'POST') { req.resume(); send(res, 405, { error: 'Use POST' }); return true; }
-  const chunks: Buffer[] = []; let size = 0;
-  for await (const chunk of req) {
-    size += (chunk as Buffer).length;
-    if (size > ADOPT_BODY_LIMIT) { send(res, 413, { error: 'Request body too large' }); req.resume(); return true; }
-    chunks.push(chunk as Buffer);
-  }
-  let body: { sessionId?: unknown; account?: unknown };
-  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as typeof body; } catch { send(res, 400, { error: 'Body must be JSON: {"sessionId": "...", "account": "..."}' }); return true; }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) { send(res, 400, { error: 'Body must be a JSON object' }); return true; }
+  if (!allowSessionPost(req, res, token)) return true;
+  const body = await readSessionPost(req, res, '{"sessionId": "...", "account": "..."}');
+  if (!body) return true;
   const sessionId = adoptableSessionId(body.sessionId);
   if (!sessionId) { send(res, 400, { error: 'Invalid sessionId: visible ASCII without commas, at most 256 characters, not a prototype property name' }); return true; }
   if (typeof body.account !== 'string' || !body.account.trim()) { send(res, 400, { error: 'Missing account: a Claude account label or id' }); return true; }
@@ -117,6 +126,42 @@ export async function requestClaudeAdopt(config: TeamAIConfig, sessionId: string
   return { status: response.status, body };
 }
 
+export async function handleClaudeSessionRebind(req: IncomingMessage, res: ServerResponse, token: string): Promise<boolean> {
+  if (new URL(req.url || '/', 'http://localhost').pathname !== CLAUDE_SESSION_REBIND_PATH) return false;
+  if (!allowSessionPost(req, res, token)) return true;
+  const body = await readSessionPost(req, res, '{"sessionId": "...", "intent": "auto" | "pinned", "force"?: true}');
+  if (!body) return true;
+  const sessionId = adoptableSessionId(body.sessionId);
+  if (!sessionId) { send(res, 400, { error: 'Invalid Claude session ID' }); return true; }
+  const { intent, force } = body;
+  if (intent !== 'auto' && intent !== 'pinned') { send(res, 400, { error: 'Pin intent must be auto or pinned' }); return true; }
+  if (force !== undefined && (typeof force !== 'boolean' || (force && intent !== 'auto'))) {
+    send(res, 400, { error: 'force must be a boolean and can only enable auto rebinding' }); return true;
+  }
+  try {
+    const result = await setClaudeSessionPinIntent(sessionId, intent, force === true);
+    switch (result) {
+      case 'ok': send(res, 200, { sessionId, intent }); break;
+      case 'missing': send(res, 404, { error: 'No recorded binding for this Claude session' }); break;
+      case 'pending': send(res, 409, { error: 'Claude session is still pending; its first request binds it' }); break;
+      case 'force_required': send(res, 409, { error: 'Claude session is pinned; use --auto --force to allow rebinding' }); break;
+    }
+  } catch {
+    send(res, 500, { error: 'Claude session storage unavailable; pin intent could not be changed' });
+  }
+  return true;
+}
+
+export async function requestClaudeRebind(config: TeamAIConfig, sessionId: string, intent: ClaudeSessionPinIntent, force: boolean): Promise<{ status: number; body: RebindReply }> {
+  const port = config.proxy.controlPort ?? config.proxy.claudePort + 100;
+  const response = await fetch(`http://${config.proxy.host}:${port}${CLAUDE_SESSION_REBIND_PATH}`, {
+    method: 'POST', headers: { authorization: `Bearer ${config.proxy.clientToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId, intent, force }), signal: AbortSignal.timeout(10_000),
+  });
+  const body = await response.json().catch(() => ({})) as RebindReply;
+  return { status: response.status, body };
+}
+
 export async function handleClaudeSessionControl(req: IncomingMessage, res: ServerResponse, token: string, pool?: AccountPool): Promise<boolean> {
   if (req.url !== CLAUDE_SESSION_PATH) return false;
   res.setHeader('content-type', 'application/json');
@@ -128,7 +173,7 @@ export async function handleClaudeSessionControl(req: IncomingMessage, res: Serv
   const chunks: Buffer[] = []; let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > ADOPT_BODY_LIMIT) { req.resume(); res.writeHead(413).end(JSON.stringify({ error: 'Request body too large' })); return true; }
+    if (size > SESSION_BODY_LIMIT) { req.resume(); res.writeHead(413).end(JSON.stringify({ error: 'Request body too large' })); return true; }
     chunks.push(chunk as Buffer);
   }
   let group: string | undefined;
