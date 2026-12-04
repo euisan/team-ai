@@ -19,7 +19,8 @@ export type RegisterReply = {
   error?: string;
 };
 export type AdoptReply = { sessionId?: string; account?: string; status?: 'adopted' | 'already_bound'; error?: string };
-type RebindReply = { sessionId?: string; intent?: ClaudeSessionPinIntent; error?: string };
+type RebindRequest = { intent: ClaudeSessionPinIntent; force?: boolean } | { account: string; pin?: boolean; force?: boolean };
+type RebindReply = { sessionId?: string; intent?: ClaudeSessionPinIntent | 'legacy'; account?: string; moved?: boolean; error?: string };
 
 function send(res: ServerResponse, status: number, value: AdoptReply | RegisterReply | RebindReply): void { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); }
 
@@ -126,17 +127,40 @@ export async function requestClaudeAdopt(config: TeamAIConfig, sessionId: string
   return { status: response.status, body };
 }
 
-export async function handleClaudeSessionRebind(req: IncomingMessage, res: ServerResponse, token: string): Promise<boolean> {
+export async function handleClaudeSessionRebind(req: IncomingMessage, res: ServerResponse, token: string, pool?: AccountPool): Promise<boolean> {
   if (new URL(req.url || '/', 'http://localhost').pathname !== CLAUDE_SESSION_REBIND_PATH) return false;
   if (!allowSessionPost(req, res, token)) return true;
-  const body = await readSessionPost(req, res, '{"sessionId": "...", "intent": "auto" | "pinned", "force"?: true}');
+  const body = await readSessionPost(req, res, '{"sessionId": "...", "intent": "auto" | "pinned"} or {"sessionId": "...", "account": "...", "pin"?: true}');
   if (!body) return true;
   const sessionId = adoptableSessionId(body.sessionId);
   if (!sessionId) { send(res, 400, { error: 'Invalid Claude session ID' }); return true; }
-  const { intent, force } = body;
+  const { account, intent, pin, force } = body;
+  if (force !== undefined && typeof force !== 'boolean') { send(res, 400, { error: 'force must be a boolean' }); return true; }
+  if (account !== undefined) {
+    if (typeof account !== 'string' || !account.trim()) { send(res, 400, { error: 'Target must be a Claude account label or id' }); return true; }
+    if (intent !== undefined || (pin !== undefined && typeof pin !== 'boolean')) {
+      send(res, 400, { error: 'An account move takes an optional boolean pin, without an intent field' }); return true;
+    }
+    if (!pool) { send(res, 404, { error: 'Account not found among Claude accounts' }); return true; }
+    try {
+      const result = await pool.moveClaudeSession(sessionId, account.trim(), pin === true, force === true);
+      switch (result.status) {
+        case 'ok': send(res, 200, { sessionId, account: result.account, intent: result.intent, moved: result.moved }); break;
+        case 'missing': send(res, 404, { error: 'No recorded binding for this Claude session' }); break;
+        case 'pending': send(res, 409, { error: 'Claude session is still pending; its first request binds it' }); break;
+        case 'force_required': send(res, 409, { error: 'Claude session is pinned; use --to <account> --force to move it' }); break;
+        case 'unknown_account': send(res, 404, { error: 'Account not found among Claude accounts' }); break;
+        case 'invalid_target': send(res, 400, { error: `Account cannot take the session: ${result.reason}` }); break;
+      }
+    } catch {
+      send(res, 500, { error: 'Claude session storage unavailable; session could not be moved' });
+    }
+    return true;
+  }
+  if (pin !== undefined) { send(res, 400, { error: 'pin requires a target account' }); return true; }
   if (intent !== 'auto' && intent !== 'pinned') { send(res, 400, { error: 'Pin intent must be auto or pinned' }); return true; }
-  if (force !== undefined && (typeof force !== 'boolean' || (force && intent !== 'auto'))) {
-    send(res, 400, { error: 'force must be a boolean and can only enable auto rebinding' }); return true;
+  if (force && intent !== 'auto') {
+    send(res, 400, { error: 'force requires --auto or --to' }); return true;
   }
   try {
     const result = await setClaudeSessionPinIntent(sessionId, intent, force === true);
@@ -152,11 +176,11 @@ export async function handleClaudeSessionRebind(req: IncomingMessage, res: Serve
   return true;
 }
 
-export async function requestClaudeRebind(config: TeamAIConfig, sessionId: string, intent: ClaudeSessionPinIntent, force: boolean): Promise<{ status: number; body: RebindReply }> {
+export async function requestClaudeRebind(config: TeamAIConfig, sessionId: string, request: RebindRequest): Promise<{ status: number; body: RebindReply }> {
   const port = config.proxy.controlPort ?? config.proxy.claudePort + 100;
   const response = await fetch(`http://${config.proxy.host}:${port}${CLAUDE_SESSION_REBIND_PATH}`, {
     method: 'POST', headers: { authorization: `Bearer ${config.proxy.clientToken}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ sessionId, intent, force }), signal: AbortSignal.timeout(10_000),
+    body: JSON.stringify({ sessionId, ...request }), signal: AbortSignal.timeout(10_000),
   });
   const body = await response.json().catch(() => ({})) as RebindReply;
   return { status: response.status, body };

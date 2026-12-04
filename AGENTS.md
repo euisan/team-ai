@@ -19,6 +19,7 @@ quota. The relay holds no keys of its own.
 - **Rebinding and account scope:** `claudeRebind.cold` and `claudeRebind.onLimit` are independent booleans, both defaulting to `true`. Validate at startup and apply through `POST /reload`. A move sends the full conversation to another Claude account in the pool. Enable rebinding only for accounts the user owns and allows to receive that conversation. The compaction request itself stays on the current account. The relay reevaluates after successful compaction or cache TTL plus one minute of idle time. On shared quota exhaustion before streaming, it can retry on an eligible account within the session group and any exclusive route. Explicit pins, adoptions and records without stored pin intent keep their account until automatic rebinding is enabled for the session. Rebinding appends history in `sessions.json` under the session lock and keeps the ledger entry bound. Setting both flags to `false` retains the current binding.
 - **New sessions:** Before launching Claude Code, `tac` and `teamai claude` request a UUID from the relay's authenticated local control port. The relay persists its registration and atomically consumes it when binding the first conversation request. An unregistered ID is rejected with `409`, regardless of message count, role or client account metadata.
 - **Changing pin intent:** `teamai sessions` lists the stored Claude bindings and their intent (`auto`, `pinned`, or `legacy`). `teamai rebind claude <session-id> --auto` opts a bound session into automatic rebinding. Add `--force` for an explicit pin, including adoption or a previous `--pin`. `--pin` pins the current account again. The command uses the authenticated control port and validates the binding and ledger under the session lock. The next request sees the change.
+- **Moving a bound session:** `teamai rebind claude <session-id> --to <account> [--pin] [--force]` sends the named target and optional pin intent to `POST /claude/sessions/rebind`. It preserves the existing intent by default. Explicit pins require `--force`. The relay checks the target's health, the stored group and the current exclusive route for the last recorded generation model under the same session lock. When the model is unknown, the target must belong to every configured exclusive Claude route. The ledger stays bound and the move is recorded as `manual` in `sessions.json`. A move sends the conversation to the named account on its next request. Run it only for a session ID and target that the user named.
 - **Caller-named IDs (`--session-id`):** `--session-id <uuid>` keeps the caller's exact ID. The launcher registers it with the relay (`POST /claude/sessions/register`, same control-port token) and Claude Code then sends it as `x-claude-code-session-id`; the first request binds it through the ordinary rules (account pool, `--account` pin, group membership). A non-UUID is refused before launch, and storage that cannot record the ID stops the launch. An already-bound ID starts with its recorded account. Dispatch refuses a mismatched group with `409`.
 - **Forks (`--fork-session`):** A fork's new ID must be registered before its first request. With `--session-id` the caller names it; without one the launcher supplies a relay-issued UUID, because Claude Code would otherwise invent an ID the relay never sees. The resumed conversation's binding is untouched. `--session-id` with `--resume`/`--continue` and no fork is refused before registering (Claude Code itself requires `--fork-session` there).
 - **Turns, compaction and sub-requests:** Requests using the same canonical ID (`x-claude-code-session-id` or matching metadata) share the recorded account and its rebinding rules. A subagent or in-session `/resume`, `/clear` or fork that introduces an unregistered ID is rejected; TeamAI does not infer parentage or register IDs from conversation bodies. Compatibility depends on the client preserving that ID.
@@ -108,6 +109,7 @@ teamai adopt claude <session-id> --account <account>   # needs a running relay; 
 teamai sessions
 teamai rebind claude <session-id> --auto [--force]  # needs a running relay
 teamai rebind claude <session-id> --pin
+teamai rebind claude <session-id> --to <account> [--pin] [--force]
 teamai route list [--provider claude|codex]
 teamai route add <name> [--provider claude|codex] --match a,b --accounts x,y [--mode prefer|exclusive] [--color c]
 teamai route rm <name> [--provider claude|codex]
@@ -214,15 +216,15 @@ before speculating; a port conflict is the common cause.
 | `src/config-reload.ts` | Control-port `POST /reload`: validate `config.json` whole, then apply accounts, routes and Codex capacity settings to the running pools in place |
 | `src/config-apply.ts` | What the dashboard and account commands call after a write: reload a running server, start one only when none runs |
 | `src/route-editor.ts` | The dashboard's route editor (`g`): pure key handling and drawing |
-| `src/claude-session-control.ts` | Control-port Claude session issuance (`POST /claude/sessions`), caller-named registration (`POST /claude/sessions/register`), adoption (`POST /claude/sessions/adopt`), and pin intent changes (`POST /claude/sessions/rebind`) |
+| `src/claude-session-control.ts` | Control-port Claude session issuance (`POST /claude/sessions`), caller-named registration (`POST /claude/sessions/register`), adoption (`POST /claude/sessions/adopt`), and pin intent changes or manual moves (`POST /claude/sessions/rebind`) |
 | `src/storage.ts` | Config/state persistence, paths, the per-file lock that serializes config and credential changes |
 | `src/auth.ts` | Login and credential import |
 | `test/` | `node --test` suites; `isolation.ts` is the guard every run loads, `server-ports.ts` starts the real server on port 0 |
 
 ## Before you commit
 
-All four must pass. There is no CI; this local gate is the whole gate, and the
-code must keep working on Node 20 (`engines`), not just on whatever is installed.
+All four must pass locally. The GitHub PR workflow also runs typecheck, lint,
+and tests on Node 20, 22, and 24. Keep the code compatible with Node 20 (`engines`).
 
 ```bash
 npm run typecheck && npm test && npm run lint && npm run build

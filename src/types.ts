@@ -345,7 +345,7 @@ export interface Shortfall {
 
 // Durable binding metadata for pinning sessions to accounts.
 export type ClaudeSessionPinIntent = 'auto' | 'pinned';
-export type ClaudeRebindReason = 'compaction' | 'idle' | 'quota' | 'quota-rejected';
+export type ClaudeRebindReason = 'compaction' | 'idle' | 'quota' | 'quota-rejected' | 'manual';
 export interface ClaudeRebindEntry { from: string; to: string; at: number; reason: ClaudeRebindReason }
 
 export interface StoredSessionBinding {
@@ -362,9 +362,11 @@ export interface StoredSessionBinding {
   lastSeenAt?: number;
   // An absent value predates recorded pin intent and is treated as pinned.
   explicitAccount?: boolean;
-  // An administrator chose auto for an existing binding. A running launcher
-  // can still send its original account header on every request.
+  // An administrator overrode the launcher's account selection. A running
+  // launcher can still send its original account header on every request.
   ignoreAccountPin?: true;
+  // The last generation model requested, used to scope control-port moves.
+  lastClaudeModel?: string;
   rebinds?: ClaudeRebindEntry[];
 }
 export type StoredSessionBindings = Record<string, StoredSessionBinding>;

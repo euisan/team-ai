@@ -164,18 +164,34 @@ async function adopt(): Promise<void> {
 }
 
 async function rebind(): Promise<void> {
-  const usage = 'Usage: teamai rebind claude <session-id> (--auto [--force] | --pin)';
-  const [id, sessionId, mode, extra, ...rest] = args;
-  if (id !== 'claude' || !sessionId || (mode !== '--auto' && mode !== '--pin')
-    || (extra !== undefined && (mode !== '--auto' || extra !== '--force')) || rest.length) throw new Error(usage);
-  if (!(await runningPid())) throw new Error('TeamAI server is not running. Start the relay with teamai server or teamai start.');
-  const intent = mode === '--pin' ? 'pinned' : 'auto';
-  const { status, body } = await requestClaudeRebind(await loadConfig(), sessionId, intent, extra === '--force');
-  if (status !== 200 || body.intent !== intent || !body.sessionId) {
-    const reason = body.error ?? (status === 404 ? 'Update and restart the relay to use this command' : 'Relay did not confirm the pin intent');
-    throw new Error(`${reason} (control ${status})`);
+  const usage = 'Usage: teamai rebind claude <session-id> (--auto [--force] | --pin | --to <account> [--pin] [--force])';
+  const [id, sessionId, mode, ...options] = args;
+  if (id !== 'claude' || !sessionId) throw new Error(usage);
+  let request: Parameters<typeof requestClaudeRebind>[2];
+  if (mode === '--to') {
+    const [account, ...flags] = options;
+    if (!account?.trim() || account.startsWith('--') || flags.some((flag) => flag !== '--pin' && flag !== '--force')
+      || new Set(flags).size !== flags.length) throw new Error(usage);
+    request = { account, pin: flags.includes('--pin'), force: flags.includes('--force') };
+  } else {
+    if ((mode !== '--auto' && mode !== '--pin') || options.length > 1
+      || (options.length && (mode !== '--auto' || options[0] !== '--force'))) throw new Error(usage);
+    request = { intent: mode === '--pin' ? 'pinned' : 'auto', force: options[0] === '--force' };
   }
-  console.log(`Claude session ${body.sessionId} pin intent is ${body.intent}`);
+  if (!(await runningPid())) throw new Error('TeamAI server is not running. Start the relay with teamai server or teamai start.');
+  const { status, body } = await requestClaudeRebind(await loadConfig(), sessionId, request);
+  const moving = 'account' in request;
+  if (status === 200 && body.sessionId && moving && body.account && body.intent && typeof body.moved === 'boolean') {
+    console.log(`Claude session ${body.sessionId} ${body.moved ? 'moved to' : 'is already bound to'} ${body.account} (${body.intent})`);
+    return;
+  }
+  if (status === 200 && body.sessionId && 'intent' in request && body.intent === request.intent) {
+    console.log(`Claude session ${body.sessionId} pin intent is ${body.intent}`);
+    return;
+  }
+  const reason = body.error ?? (status === 404 ? 'Update and restart the relay to use this command'
+    : moving ? 'Relay did not confirm the target account' : 'Relay did not confirm the pin intent');
+  throw new Error(`${reason} (control ${status})`);
 }
 
 async function sessions(): Promise<void> {
@@ -315,6 +331,8 @@ Usage:
   teamai rebind claude <session-id> (--auto [--force] | --pin)
                                        Change which rebinding rules apply to
                                        a Claude session on the running relay
+  teamai rebind claude <session-id> --to <account> [--pin] [--force]
+                                       Move a Claude session to a named account
   teamai sessions                      List Claude bindings and pin intent
   teamai capture [--redact partial|full|none] [--out DIR]
                                        Save the dashboard as .txt and .png,

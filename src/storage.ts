@@ -301,9 +301,8 @@ export function validateSessionBindings(raw: unknown): StoredSessionBindings {
     }
     if (entry.group !== undefined && (typeof entry.group !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(entry.group))) throw new Error('Corrupt session group');
     if (entry.explicitAccount !== undefined && typeof entry.explicitAccount !== 'boolean') throw new Error('Corrupt session account pin');
-    if (entry.ignoreAccountPin !== undefined && (entry.ignoreAccountPin !== true || entry.explicitAccount !== false || entry.provider !== 'claude')) {
-      throw new Error('Corrupt Claude session account pin override');
-    }
+    if (entry.lastClaudeModel !== undefined && (entry.provider !== 'claude' || typeof entry.lastClaudeModel !== 'string'
+      || !entry.lastClaudeModel || entry.lastClaudeModel.length > 256)) throw new Error('Corrupt Claude session model');
     let rebinds: StoredSessionBinding['rebinds'];
     if (entry.rebinds !== undefined) {
       if (!Array.isArray(entry.rebinds) || entry.provider !== 'claude') throw new Error('Corrupt Claude session move history');
@@ -311,11 +310,15 @@ export function validateSessionBindings(raw: unknown): StoredSessionBindings {
       for (const item of entry.rebinds as Array<Record<string, unknown> | null>) {
         if (!item || typeof item.from !== 'string' || !item.from.trim() || typeof item.to !== 'string' || !item.to.trim()
           || item.from === item.to || typeof item.at !== 'number' || !Number.isFinite(item.at)
-          || (item.reason !== 'idle' && item.reason !== 'compaction' && item.reason !== 'quota' && item.reason !== 'quota-rejected')
+          || (item.reason !== 'idle' && item.reason !== 'compaction' && item.reason !== 'quota' && item.reason !== 'quota-rejected' && item.reason !== 'manual')
           || (rebinds.length && rebinds.at(-1)!.to !== item.from)) throw new Error('Corrupt Claude session move history');
         rebinds.push({ from: item.from, to: item.to, at: item.at, reason: item.reason });
       }
       if (rebinds.length && rebinds.at(-1)!.to !== entry.accountId) throw new Error('Claude session move history does not match its current account');
+    }
+    if (entry.ignoreAccountPin !== undefined && (entry.ignoreAccountPin !== true || entry.provider !== 'claude'
+      || (entry.explicitAccount !== false && !rebinds?.some((move) => move.reason === 'manual')))) {
+      throw new Error('Corrupt Claude session account pin override');
     }
     result[key] = {
       ...(entry.group === undefined ? {} : { group: entry.group as string }),
@@ -328,6 +331,7 @@ export function validateSessionBindings(raw: unknown): StoredSessionBindings {
       ...(entry.lastSeenAt === undefined ? {} : { lastSeenAt: entry.lastSeenAt as number }),
       ...(entry.explicitAccount === undefined ? {} : { explicitAccount: entry.explicitAccount }),
       ...(entry.ignoreAccountPin === true ? { ignoreAccountPin: true } : {}),
+      ...(entry.lastClaudeModel === undefined ? {} : { lastClaudeModel: entry.lastClaudeModel }),
       ...(rebinds === undefined ? {} : { rebinds }),
     };
   }
