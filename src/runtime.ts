@@ -13,6 +13,7 @@ import { handleResetCreditControl } from './reset-credit-control.js';
 import { resetCreditSettings } from './reset-credits.js';
 import { handleRouteControl } from './route-control.js';
 import { configReloadHandler, type ReloadResult } from './config-reload.js';
+import { claudeRebindSettings } from './claude-rebind.js';
 import { parseGroups } from './groups.js';
 import { parseBalance } from './pacing.js';
 import { parseRoutes } from './routes.js';
@@ -67,6 +68,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
   // One budget for every proxy in this process: the memory is shared.
   const body: BodyOptions = { limit: bodyLimit, budget: new BodyBudget(maxInflightBodyBytes(config.proxy.maxInflightBodyMb, bodyLimit)), timeoutMs: bodyTimeoutMs(config.proxy.bodyTimeoutMs) };
   const capacitySettings = codexCapacitySettings(config);
+  const rebindSettings = claudeRebindSettings(config);
   const groups = parseGroups(config.groups, config.accounts);
   const pools = (['claude', 'codex'] as const).map((id) => new AccountPool(providers[id], config.accounts, credentials, state, config.switchThreshold, config.maxConcurrentPerAccount));
   if (pools.every((p) => p.accounts.length === 0)) throw new Error('No accounts configured');
@@ -101,7 +103,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
   const persistStateOnly = async (): Promise<void> => { await saveState(snapshot()); };
   let fullSave = false;
   const schedule = (): void => { if (saveTimer || stopped) return; saveTimer = setTimeout(() => { saveTimer = null; const run = fullSave ? persistNow : persistStateOnly; fullSave = false; saving = saving.then(run, run); }, 25); };
-  const persist = (event?: string | ActivityEvent): void => { if (typeof event === 'string' && /\bcapacity (?:retry|failure after output)\b/.test(event)) console.log(`${new Date().toISOString()} [TeamAI] ${event}`); if (event) { events.push(typeof event === 'string' ? { at: Date.now(), message: event } : event); if (events.length > 200) events.splice(0, events.length - 200); } fullSave = true; schedule(); };
+  const persist = (event?: string | ActivityEvent): void => { if (typeof event === 'string' && /\b(?:capacity (?:retry|failure after output)|Claude rebind)\b/.test(event)) console.log(`${new Date().toISOString()} [TeamAI] ${event}`); if (event) { events.push(typeof event === 'string' ? { at: Date.now(), message: event } : event); if (events.length > 200) events.splice(0, events.length - 200); } fullSave = true; schedule(); };
   const persistActivity = (): void => schedule();
   // Reset credits: the ledger goes to disk before and after each consume call,
   // through the same save chain so it never races a scheduled save.
@@ -109,6 +111,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
   for (const warning of routeWarnings) persist(warning);
   for (const pool of pools) {
     pool.log = (message) => persist(message); pool.saveNow = saveImmediately;
+    if (pool.provider.id === 'claude') pool.claudeRebind = rebindSettings;
     if (pool.provider.id === 'codex') pool.resetCredits = resetCreditSettings(config);
   }
   const servers: Server[] = [];

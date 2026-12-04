@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import test from 'node:test';
 import { prepareClaudeArgs } from '../src/claude-session-control.js';
 import { claudeProvider } from '../src/providers.js';
-import { defaultConfig, loadSessions, saveConfig, saveCredentials } from '../src/storage.js';
+import { defaultConfig, loadSessions, saveConfig, saveCredentials, updateConfig } from '../src/storage.js';
 import { startOnAnyPorts } from './server-ports.js';
 
 async function rig(t: test.TestContext, groups?: Record<string, string[]>) {
@@ -93,11 +93,31 @@ test('pending session group survives restart before the first request', async (t
   assert.equal(await r.send(args[1]!), 200); assert.deepEqual(r.hits, ['Bearer fake-b']);
 });
 
-test('already bound group session stays on its account during cooldown', async (t) => {
-  const r = await rig(t, { master: ['a', 'b'] }); await r.start();
+test('a bound group session stays on its account during quota cooldown until limit rebinding is enabled', async (t) => {
+  const r = await rig(t, { master: ['a', 'b'] });
+  r.config.claudeRebind = { onLimit: false };
+  await saveConfig(r.config);
+  await r.start();
   const args = await prepareClaudeArgs(['--group', 'master'], r.config); assert.equal(await r.send(args[1]!), 200);
   await r.stop(); await r.cool(['a']); await r.start();
   assert.equal(await r.send(args[1]!), 429); assert.deepEqual(r.hits, ['Bearer fake-a']);
+  const reload = async () => {
+    const response = await fetch(`http://127.0.0.1:${r.config.proxy.controlPort}/reload`, {
+      method: 'POST', headers: { authorization: `Bearer ${r.config.proxy.clientToken}` },
+    });
+    await response.text();
+    return response.status;
+  };
+  await updateConfig((config) => { config.claudeRebind = JSON.parse('{"onLimit":"true"}'); });
+  assert.equal(await reload(), 400);
+  assert.equal(await r.send(args[1]!), 429);
+  await updateConfig((config) => { config.claudeRebind = { onLimit: true }; });
+  assert.equal(await reload(), 200);
+  assert.equal(await r.send(args[1]!), 200);
+  assert.deepEqual(r.hits, ['Bearer fake-a', 'Bearer fake-b']);
+  const binding = (await loadSessions())[args[1]!]!;
+  assert.equal(binding.group, 'master');
+  assert.equal(binding.accountId, 'b');
 });
 
 

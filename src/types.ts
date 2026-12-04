@@ -75,6 +75,7 @@ export interface TeamAIConfig {
   codexCapacityRetryMs?: number;
   codexCapacityPreambleHoldMs?: number;
   codexCapacityRotation?: boolean;
+  claudeRebind?: { cold?: boolean; onLimit?: boolean };
   groups?: Record<string, string[]>;
   accounts: StoredAccount[];
 }
@@ -343,6 +344,9 @@ export interface Shortfall {
 }
 
 // Durable binding metadata for pinning sessions to accounts.
+export type ClaudeRebindReason = 'compaction' | 'idle' | 'quota' | 'quota-rejected';
+export interface ClaudeRebindEntry { from: string; to: string; at: number; reason: ClaudeRebindReason }
+
 export interface StoredSessionBinding {
   group?: string;
   sessionId: string;
@@ -355,6 +359,9 @@ export interface StoredSessionBinding {
   // the field existed, where boundAt is the only age signal. Old bindings are
   // pruned so a finished conversation eventually stops blocking group edits.
   lastSeenAt?: number;
+  // An absent value predates recorded pin intent and is treated as pinned.
+  explicitAccount?: boolean;
+  rebinds?: ClaudeRebindEntry[];
 }
 export type StoredSessionBindings = Record<string, StoredSessionBinding>;
 

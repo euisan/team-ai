@@ -12,7 +12,7 @@ export function dataDir(): string {
 export const paths = () => ({ config: join(dataDir(), 'config.json'), credentials: join(dataDir(), 'credentials.json'), state: join(dataDir(), 'state.json'), server: join(dataDir(), 'server.json'), sessions: join(dataDir(), 'sessions.json') });
 
 export function defaultConfig(): TeamAIConfig {
-  return { version: 1, proxy: { host: '127.0.0.1', claudePort: 3456, codexPort: 3457, controlPort: 3556, clientToken: `tai-${randomBytes(24).toString('base64url')}` }, switchThreshold: 0.98, warmup: { enabled: true, claude: true, codex: true }, maxConcurrentPerAccount: 16, codexCapacityEnabled: true, codexCapacityRetryMs: 500, codexCapacityPreambleHoldMs: 500, codexCapacityRotation: false, accounts: [] };
+  return { version: 1, proxy: { host: '127.0.0.1', claudePort: 3456, codexPort: 3457, controlPort: 3556, clientToken: `tai-${randomBytes(24).toString('base64url')}` }, switchThreshold: 0.98, warmup: { enabled: true, claude: true, codex: true }, maxConcurrentPerAccount: 16, codexCapacityEnabled: true, codexCapacityRetryMs: 500, codexCapacityPreambleHoldMs: 500, codexCapacityRotation: false, claudeRebind: { cold: true, onLimit: true }, accounts: [] };
 }
 
 async function readJson<T>(path: string, fallback: T): Promise<T> {
@@ -300,6 +300,20 @@ export function validateSessionBindings(raw: unknown): StoredSessionBindings {
       throw new Error(`Corrupt session binding for "${key}": invalid lastSeenAt timestamp`);
     }
     if (entry.group !== undefined && (typeof entry.group !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(entry.group))) throw new Error('Corrupt session group');
+    if (entry.explicitAccount !== undefined && typeof entry.explicitAccount !== 'boolean') throw new Error('Corrupt session account pin');
+    let rebinds: StoredSessionBinding['rebinds'];
+    if (entry.rebinds !== undefined) {
+      if (!Array.isArray(entry.rebinds) || entry.provider !== 'claude') throw new Error('Corrupt Claude session move history');
+      rebinds = [];
+      for (const item of entry.rebinds as Array<Record<string, unknown> | null>) {
+        if (!item || typeof item.from !== 'string' || !item.from.trim() || typeof item.to !== 'string' || !item.to.trim()
+          || item.from === item.to || typeof item.at !== 'number' || !Number.isFinite(item.at)
+          || (item.reason !== 'idle' && item.reason !== 'compaction' && item.reason !== 'quota' && item.reason !== 'quota-rejected')
+          || (rebinds.length && rebinds.at(-1)!.to !== item.from)) throw new Error('Corrupt Claude session move history');
+        rebinds.push({ from: item.from, to: item.to, at: item.at, reason: item.reason });
+      }
+      if (rebinds.length && rebinds.at(-1)!.to !== entry.accountId) throw new Error('Claude session move history does not match its current account');
+    }
     result[key] = {
       ...(entry.group === undefined ? {} : { group: entry.group as string }),
       sessionId: entry.sessionId,
@@ -309,6 +323,8 @@ export function validateSessionBindings(raw: unknown): StoredSessionBindings {
       actualAccountId: entry.actualAccountId.trim(),
       boundAt: entry.boundAt,
       ...(entry.lastSeenAt === undefined ? {} : { lastSeenAt: entry.lastSeenAt as number }),
+      ...(entry.explicitAccount === undefined ? {} : { explicitAccount: entry.explicitAccount }),
+      ...(rebinds === undefined ? {} : { rebinds }),
     };
   }
   return result;
@@ -330,14 +346,17 @@ export function updateSessions(change: (bindings: StoredSessionBindings, pending
       if (!Object.hasOwn(ledger, id)) throw new Error('Cannot bind an unregistered session');
     }
     if (fresh) throw new Error('Session registration required before binding');
+    let consumesRegistration = false;
     for (const id of Object.keys(validated)) {
       const group = groups.get(id);
       if (validated[id]!.group !== group) throw new Error('Cannot change a registered session group');
+      if (!pending.has(id)) continue;
+      consumesRegistration = true;
       ledger[id] = group === undefined ? 'bound' : { state: 'bound', group };
     }
     // Consume registration before committing the binding. A crash between these
     // writes leaves a missing bound entry and refuses every subsequent request.
-    await atomicWrite(ledgerPathFor(path), ledger);
+    if (consumesRegistration) await atomicWrite(ledgerPathFor(path), ledger);
     await atomicWrite(path, validated);
     return true;
   });

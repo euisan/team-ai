@@ -1,12 +1,13 @@
 import type { AccountGroups } from './groups.js';
 import { randomUUID } from 'node:crypto';
 import { resolveClaudeAccountRef, windowExhausted } from './claude-account-pin.js';
+import { claudeRebindSettings, type ClaudeCacheRequest } from './claude-rebind.js';
 import { CAPACITY_DEFAULTS, type CodexCapacitySettings } from './codex-capacity.js';
 import { comparePacing, sessionWindow, weeklyWindow, type Balance } from './pacing.js';
 import { matchRoute, type Route } from './routes.js';
 import { adoptClaudeSession, SESSION_TOUCH_INTERVAL_MS, touchSessionBinding, updateSessions, type AdoptOutcome } from './storage.js';
 import { candidateOrder, classifyConsume, eligibility, RECHECK_DELAY_MS, RESET_CREDIT_DEFAULTS, RESET_GRACE_MS, type ConsumeOutcome, type RedeemResult, type ResetCreditSettings } from './reset-credits.js';
-import type { OAuthCredential, PersistedState, ProbeTemplate, Provider, ProviderId, QuotaSnapshot, QuotaWindow, ResetCredit, ResetCreditLedger, RuntimeAccount, Shortfall, StoredAccount, StoredSessionBinding } from './types.js';
+import type { ClaudeRebindReason, OAuthCredential, PersistedState, ProbeTemplate, Provider, ProviderId, QuotaSnapshot, QuotaWindow, ResetCredit, ResetCreditLedger, RuntimeAccount, Shortfall, StoredAccount, StoredSessionBinding } from './types.js';
 
 // A quota response that says "0 used, reset exactly one full window from the
 // reading" is the upstream shape for a window that has never started. A few
@@ -41,6 +42,24 @@ class AdoptRefusal extends Error {
 }
 export interface NextTargets { general: string | null; fable?: string | null; routes?: Record<string, string | null> }
 
+interface ClaudeCacheActivity {
+  binding: StoredSessionBinding;
+  main: ClaudeCacheRequest;
+  active: number;
+  warmUntil: number;
+  compacted?: number;
+}
+
+function sameClaudeBinding(a: StoredSessionBinding, b: StoredSessionBinding): boolean {
+  return a.accountId === b.accountId && a.credentialId === b.credentialId && a.actualAccountId === b.actualAccountId
+    && a.group === b.group && a.boundAt === b.boundAt && (a.rebinds?.length ?? 0) === (b.rebinds?.length ?? 0);
+}
+
+function hasCompacted(cache: ClaudeCacheActivity, request: ClaudeCacheRequest): boolean {
+  return cache.compacted !== undefined && request.messages > 1 && request.messages < cache.compacted
+    && request.fingerprint !== cache.main.fingerprint;
+}
+
 export class AccountPool {
   readonly accounts: RuntimeAccount[];
   private affinity = new Map<string, string>();
@@ -55,6 +74,8 @@ export class AccountPool {
   // The last use written for a session, so traffic stays readable without a
   // sessions.json write per request. The storage layer keeps the durable copy.
   private seenSessions = new Map<string, number>();
+  private claudeCache = new Map<string, ClaudeCacheActivity>();
+  claudeRebind = claudeRebindSettings({});
   // Codex capacity retries, shared by the provider's proxy ports.
   codexCapacity: CodexCapacitySettings = { ...CAPACITY_DEFAULTS };
   // Codex reset credits. The server fills these in: the settings from config,
@@ -387,9 +408,113 @@ export class AccountPool {
   }
 
   // Initial account selection for a brand-new Claude session.
-  pickClaudeInitial(wantsFable: boolean, route: Route | null = null, group?: string): RuntimeAccount | null {
-    const excluded = this.scope(this.groupExclusions(group), route);
+  pickClaudeInitial(wantsFable: boolean, route: Route | null = null, group?: string, requestExcluded = NO_EXCLUSIONS): RuntimeAccount | null {
+    const excluded = this.scope(new Set([...requestExcluded, ...this.groupExclusions(group)]), route);
     return this.pick(excluded, wantsFable, route, this.availableNow);
+  }
+
+  // Cache timing is process-local. A restart or eviction leaves it unknown.
+  trackClaudeCache(binding: StoredSessionBinding, request: ClaudeCacheRequest): (completed?: boolean) => void {
+    const id = binding.sessionId;
+    let cache = this.claudeCache.get(id);
+    if (!cache || !sameClaudeBinding(cache.binding, binding)) {
+      cache = { binding, main: request, active: 0, warmUntil: 0 };
+    } else if (!request.compact && (hasCompacted(cache, request) || request.messages >= cache.main.messages)) {
+      if (request.fingerprint !== cache.main.fingerprint || request.messages >= (cache.compacted ?? Infinity)) delete cache.compacted;
+      cache.main = request;
+    }
+    this.claudeCache.delete(id);
+    this.claudeCache.set(id, cache);
+    if (this.claudeCache.size > this.maxSessions) this.claudeCache.delete(this.claudeCache.keys().next().value!);
+    cache.active++;
+    return (completed = false) => {
+      cache.active--;
+      cache.warmUntil = Math.max(cache.warmUntil, this.now() + request.ttlMs);
+      if (completed && request.compact && request.fingerprint === cache.main.fingerprint && request.messages >= cache.main.messages) {
+        cache.compacted = request.messages;
+      }
+    };
+  }
+
+  private claudeColdReason(binding: StoredSessionBinding, request: ClaudeCacheRequest): 'idle' | 'compaction' | undefined {
+    const cache = this.claudeCache.get(binding.sessionId);
+    if (!cache || !sameClaudeBinding(cache.binding, binding) || cache.active || request.compact) return;
+    if (hasCompacted(cache, request)) return 'compaction';
+    if (this.now() > cache.warmUntil) return 'idle';
+  }
+
+  private claudeQuotaSpent(account: RuntimeAccount, now: number): boolean {
+    return windowExhausted(account.windows['5h'], now) || windowExhausted(account.windows['7d'], now)
+      || (account.usage !== null && account.usage >= 1 && (account.resetsAt === null || account.resetsAt > now));
+  }
+
+  private claudeSharedUsage(account: RuntimeAccount, now: number): number | null {
+    const readings = ['5h', '7d'].map((name) => account.windows[name]).flatMap((window) =>
+      window?.usage != null && (window.resetsAt === null || window.resetsAt > now) ? [window.usage] : []);
+    if (readings.length) return Math.max(...readings);
+    return account.resetsAt === null || account.resetsAt > now ? account.usage : null;
+  }
+
+  private pickClaudeMove(binding: StoredSessionBinding, wantsFable: boolean, route: Route | null, excluded = NO_EXCLUSIONS): RuntimeAccount | null {
+    const now = Date.now();
+    const unavailable = this.accounts.filter((a) => a.retired || !a.credential.accountId?.trim() || this.claudeQuotaSpent(a, now)).map((a) => a.id);
+    return this.pickClaudeInitial(wantsFable, route, binding.group, new Set([...excluded, ...unavailable]));
+  }
+
+  private moveClaudeBinding(from: StoredSessionBinding, to: Pick<StoredSessionBinding, 'accountId' | 'credentialId' | 'actualAccountId'>, reason: ClaudeRebindReason): StoredSessionBinding {
+    const at = this.now();
+    return { ...from, ...to, lastSeenAt: Math.max(from.lastSeenAt ?? from.boundAt, at),
+      rebinds: [...(from.rebinds ?? []), { from: from.accountId, to: to.accountId, at, reason }] };
+  }
+
+  private claimClaudeMove(account: RuntimeAccount): void {
+    account.inflight++;
+    account.lastUsed = Date.now();
+  }
+
+  // A resolution can become stale between the 429 and the retry. Follow a
+  // newer binding if it can take this request, without moving it again.
+  async retryClaudeQuota(binding: StoredSessionBinding, wantsFable: boolean, route: Route | null, excluded: Set<string>): Promise<{
+    account: RuntimeAccount; binding: StoredSessionBinding; reason?: 'quota';
+  } | null> {
+    let result: { account: RuntimeAccount; binding: StoredSessionBinding; reason?: 'quota' } | null = null;
+    let reserved: RuntimeAccount | undefined;
+    try {
+      await updateSessions((bindings) => {
+        const current = bindings[binding.sessionId];
+        if (!this.claudeRebind.onLimit || !current || current.provider !== 'claude' || current.explicitAccount !== false || current.group !== binding.group) return false;
+        const bound = this.accounts.find((a) => a.id === current.accountId && !a.retired);
+        if (!bound || !bound.enabled || bound.error || bound.credentialId !== current.credentialId || bound.credential.accountId !== current.actualAccountId) return false;
+        if (current.group !== undefined && !this.groups[current.group]?.includes(bound.id)) return false;
+        if (!sameClaudeBinding(current, binding)) {
+          if (route?.mode === 'exclusive' && !this.isMember(route, bound)) return false;
+          if (this.claudeQuotaSpent(bound, Date.now()) || !this.claim(bound, excluded, wantsFable)) return false;
+          reserved = bound;
+          result = { account: bound, binding: current };
+          return false;
+        }
+        const target = this.pickClaudeMove(current, wantsFable, route, new Set([...excluded, current.accountId]));
+        if (!target) return false;
+        const next = this.moveClaudeBinding(current, { accountId: target.id, credentialId: target.credentialId, actualAccountId: target.credential.accountId }, 'quota');
+        bindings[binding.sessionId] = next;
+        this.claimClaudeMove(target);
+        reserved = target;
+        result = { account: target, binding: next, reason: 'quota' };
+      });
+    } catch (error) {
+      if (reserved) this.release(reserved);
+      throw error;
+    }
+    return result;
+  }
+
+  async restoreClaudeBinding(attempt: StoredSessionBinding, original: StoredSessionBinding): Promise<boolean> {
+    return updateSessions((bindings) => {
+      const current = bindings[attempt.sessionId];
+      if (!current || !sameClaudeBinding(current, attempt) || current.explicitAccount !== false || current.accountId === original.accountId) return false;
+      const { accountId, credentialId, actualAccountId } = original;
+      bindings[current.sessionId] = this.moveClaudeBinding(current, { accountId, credentialId, actualAccountId }, 'quota-rejected');
+    });
   }
 
   // Best-effort and throttled: no request waits for this write, and a failure
@@ -518,15 +643,19 @@ export class AccountPool {
     route: Route | null = null,
     expectedGroup?: string,
     expectedAccount?: string,
+    cacheRequest?: ClaudeCacheRequest,
   ): Promise<{
     group?: string;
     account: RuntimeAccount | null;
+    binding?: StoredSessionBinding;
+    move?: 'idle' | 'compaction';
     status:
       | 'ok'
       | 'unproven'
       | 'disabled'
       | 'removed'
       | 'cooldown'
+      | 'quota'
       | 'busy'
       | 'model_unsupported'
       | 'no_account'
@@ -562,11 +691,11 @@ export class AccountPool {
       | 'pinned_model_unsupported'
       | 'pinned_busy';
     const state = {
-      boundId: null as string | null,
-      credentialId: undefined as string | undefined,
-      actualAccountId: undefined as string | undefined,
       group: undefined as string | undefined,
       created: false,
+      binding: undefined as StoredSessionBinding | undefined,
+      reserved: undefined as RuntimeAccount | undefined,
+      move: undefined as 'idle' | 'compaction' | undefined,
       target: undefined as RuntimeAccount | undefined,
       cooldownUntil: undefined as number | null | undefined,
       cooldownReason: undefined as string | null | undefined,
@@ -576,7 +705,7 @@ export class AccountPool {
     };
 
     try {
-      await updateSessions(async (bindings, pending, groups) => {
+      await updateSessions((bindings, pending, groups) => {
         const existing = bindings[sessionId];
         state.group = existing?.group ?? groups.get(sessionId);
         if (expectedGroup !== undefined && expectedGroup !== state.group) { state.outcome = 'group_mismatch'; return false; }
@@ -586,10 +715,32 @@ export class AccountPool {
             return false;
           }
           if (state.group !== undefined && !this.hasGroup(state.group)) { state.outcome = 'group_unavailable'; return false; }
-          state.boundId = existing.accountId;
-          state.credentialId = existing.credentialId;
-          state.actualAccountId = existing.actualAccountId;
-          return false;
+          state.binding = existing;
+          if (existing.explicitAccount !== false) return false;
+          if (expectedAccount !== undefined) {
+            state.binding = bindings[sessionId] = { ...existing, explicitAccount: true };
+            return;
+          }
+          if (!cacheRequest || !this.claudeRebind.cold) return false;
+          const reason = this.claudeColdReason(existing, cacheRequest);
+          if (!reason) return false;
+          const bound = this.accounts.find((a) => a.id === existing.accountId && !a.retired);
+          if (!bound || !bound.enabled || bound.error || bound.credentialId !== existing.credentialId || bound.credential.accountId !== existing.actualAccountId) return false;
+          if (existing.group !== undefined && !this.groups[existing.group]?.includes(bound.id)) return false;
+          const now = Date.now();
+          if ((bound.cooldownUntil ?? 0) > now || this.atConcurrencyCap(bound) || this.claudeQuotaSpent(bound, now) || (wantsFable && !this.servesFable(bound))) return false;
+          const target = this.pickClaudeMove(existing, wantsFable, route, new Set([bound.id]));
+          if (!target) return false;
+          // Apply the margin to the shared windows the move is intended to
+          // balance. Fable eligibility is already part of candidate selection.
+          const load = this.claudeSharedUsage(bound, now);
+          const nextLoad = this.claudeSharedUsage(target, now);
+          if (load === null || nextLoad === null || nextLoad >= load || (load < 0.8 && Math.floor(load * 10) <= Math.floor(nextLoad * 10))) return false;
+          state.binding = bindings[sessionId] = this.moveClaudeBinding(existing, { accountId: target.id, credentialId: target.credentialId, actualAccountId: target.credential.accountId }, reason);
+          state.reserved = target;
+          state.move = reason;
+          this.claimClaudeMove(target);
+          return;
         }
         if (state.group !== undefined && !this.hasGroup(state.group)) { state.outcome = 'group_unavailable'; return false; }
 
@@ -625,9 +776,6 @@ export class AccountPool {
           return false;
         }
 
-        state.boundId = initialSelected.id;
-        state.credentialId = initialSelected.credentialId;
-        state.actualAccountId = actualAccountId;
         state.created = true;
 
         const binding: StoredSessionBinding = {
@@ -638,17 +786,20 @@ export class AccountPool {
           credentialId: initialSelected.credentialId,
           actualAccountId,
           boundAt: Date.now(),
+          explicitAccount: expectedAccount !== undefined,
         };
-        bindings[sessionId] = binding;
+        state.binding = bindings[sessionId] = binding;
       });
     } catch {
+      if (state.reserved) this.release(state.reserved);
       return { account: null, status: 'storage_error' };
     }
 
     // A request that reached an existing binding proves the conversation is
     // still in use. Record it, throttled, so the retention sweep can tell a
     // live session from one whose process is long gone.
-    if (state.boundId !== null && !state.created) this.noteSessionSeen(sessionId);
+    const binding = state.binding;
+    if (binding && !state.created) this.noteSessionSeen(sessionId);
 
     if (state.outcome === 'group_unavailable' || state.outcome === 'group_mismatch' || state.outcome === 'account_mismatch') {
       return { account: null, status: state.outcome, group: state.group };
@@ -666,18 +817,15 @@ export class AccountPool {
     }
     if (state.outcome === 'storage_error') return { account: null, status: 'storage_error' };
     if (state.outcome === 'unproven') return { account: null, status: 'unproven' };
-    if (state.outcome === 'no_account' || !state.boundId) return { account: null, status: 'no_account', group: state.group };
+    if (state.outcome === 'no_account' || !binding) return { account: null, status: 'no_account', group: state.group };
+    if (state.reserved) return { account: state.reserved, group: state.group, binding, move: state.move, status: 'ok' };
 
-    const boundId = state.boundId;
-    const bound = this.accounts.find((a) => a.id === boundId);
+    const bound = this.accounts.find((a) => a.id === binding.accountId);
     if (!bound || bound.retired) return { account: null, status: 'removed' };
 
     // Strict credential identity check:
     // Both credentialId and actualAccountId must be present and match the account's real credential!
-    if (!state.credentialId || bound.credentialId !== state.credentialId) {
-      return { account: null, status: 'credential_mismatch' };
-    }
-    if (!state.actualAccountId || !bound.credential?.accountId || bound.credential.accountId !== state.actualAccountId) {
+    if (bound.credentialId !== binding.credentialId || bound.credential?.accountId !== binding.actualAccountId) {
       return { account: null, status: 'credential_mismatch' };
     }
 
@@ -688,6 +836,7 @@ export class AccountPool {
     if (bound.cooldownUntil !== null && bound.cooldownUntil > now) {
       return {
         account: bound,
+        binding,
         group: state.group,
         status: 'cooldown',
         cooldownUntil: bound.cooldownUntil,
@@ -700,13 +849,19 @@ export class AccountPool {
       return { account: bound, group: state.group, status: 'busy' };
     }
 
+    if (this.claudeRebind.onLimit && cacheRequest && !cacheRequest.compact && binding.explicitAccount === false && this.claudeQuotaSpent(bound, now)) {
+      const resets = [bound.resetsAt, bound.windows['5h']?.resetsAt, bound.windows['7d']?.resetsAt]
+        .filter((at): at is number => typeof at === 'number' && at > now);
+      return { account: bound, binding, group: state.group, status: 'quota', retryAfterMs: resets.length ? Math.min(...resets) - now : null };
+    }
+
     if (wantsFable && !this.servesFable(bound)) {
       return { account: bound, group: state.group, status: 'model_unsupported' };
     }
 
     bound.inflight++;
     bound.lastUsed = now;
-    return { account: bound, group: state.group, status: 'ok' };
+    return { account: bound, group: state.group, binding, status: 'ok' };
   }
 
   // An administrator's adoption of a conversation this relay never registered
@@ -734,7 +889,7 @@ export class AccountPool {
     try {
       const status = await adoptClaudeSession(sessionId, () => {
         const account = find(); chosen = account;
-        return { sessionId, provider: 'claude', accountId: account.id, credentialId: account.credentialId, actualAccountId: account.credential.accountId.trim(), boundAt: Date.now() };
+        return { sessionId, provider: 'claude', accountId: account.id, credentialId: account.credentialId, actualAccountId: account.credential.accountId.trim(), boundAt: Date.now(), explicitAccount: true };
       });
       return { status, account: chosen };
     } catch (error) {

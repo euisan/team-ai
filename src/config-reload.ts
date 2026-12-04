@@ -19,6 +19,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AccountPool } from './account-pool.js';
 import { codexCapacitySettings } from './codex-capacity.js';
+import { claudeRebindSettings } from './claude-rebind.js';
 import { parseGroups } from './groups.js';
 import { parseBalance } from './pacing.js';
 import { secureEqual } from './proxy.js';
@@ -84,6 +85,7 @@ export async function reloadPools(pools: AccountPool[], running: TeamAIConfig, h
   const routes = pools.map((pool) => parseRoutes(config.routes?.[pool.provider.id], pool.provider.id));
   const balance = parseBalance(config.routing?.balance);
   const capacity = codexCapacitySettings(config);
+  const rebind = claudeRebindSettings(config);
   // Against the settings as they were before this reload opens any port.
   const warnings = restartOnly(running, config);
   for (const pool of pools) if (accounts.some((a) => a.provider === pool.provider.id && credentials[a.credentialId])) await hooks.listen?.(pool);
@@ -96,6 +98,7 @@ export async function reloadPools(pools: AccountPool[], running: TeamAIConfig, h
     pool.setGroups(groups);
     pool.balance = balance;
     pool.codexCapacity = capacity;
+    if (pool.provider.id === 'claude') pool.claudeRebind = rebind;
     if (pool.provider.id === 'codex') pool.resetCredits = resetCreditSettings(config);
     result.routes[pool.provider.id] = routes[index]!.length;
     result.warnings.push(...pool.setRoutes(routes[index]!).map((warning) => `${pool.provider.label} ${warning}`));

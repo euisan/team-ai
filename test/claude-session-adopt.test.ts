@@ -100,7 +100,7 @@ test('an adopted session is served only by the named account although another ra
   for (let i = 0; i < 3; i++) assert.equal(await r.send(LEGACY_ID), 200);
   assert.deepEqual(r.hits, ['Bearer fake-b', 'Bearer fake-b', 'Bearer fake-b']);
   const stored = (await loadSessions())[LEGACY_ID]!;
-  assert.deepEqual({ ...stored, boundAt: 0 }, { sessionId: LEGACY_ID, provider: 'claude', accountId: 'b', credentialId: 'cred-b', actualAccountId: 'uuid-b', boundAt: 0 });
+  assert.deepEqual({ ...stored, boundAt: 0 }, { sessionId: LEGACY_ID, provider: 'claude', accountId: 'b', credentialId: 'cred-b', actualAccountId: 'uuid-b', boundAt: 0, explicitAccount: true });
   assert.deepEqual(JSON.parse(await readFile(ledgerPath(), 'utf8')), { [LEGACY_ID]: 'bound' });
 });
 
