@@ -182,20 +182,69 @@ test('compaction stays on A; concurrent requests after compaction switch to B on
   assert(r.events.some((line) => line.includes('Claude rebind a → b (compaction)')));
 });
 
-test('warm turns and small usage differences preserve affinity; idle over six minutes can move', async (t) => {
+test('warm turns preserve affinity; idle over six minutes can move within the same usage band', async (t) => {
   const r = await rebindRig(t);
   await r.ok();
   r.a.usage = 0.24;
-  r.advance(6 * 60_000 + 1);
-  await r.ok();
-  r.a.usage = 0.4;
   r.advance(6 * 60_000);
   await r.ok();
-  assert.equal(r.hitsA.length, 3);
+  assert.equal(r.hitsA.length, 2);
   r.advance(6 * 60_000 + 1);
   await r.ok();
   assert.equal(r.hitsB.length, 1);
   assert.equal((await r.binding()).rebinds?.[0]?.reason, 'idle');
+});
+
+test('idle reevaluation keeps priority #0 ahead of a less-used auto account', async (t) => {
+  const r = await rebindRig(t);
+  r.a.priority = 0;
+  await r.ok();
+  assert.equal((await r.binding()).accountId, 'a');
+  r.a.usage = 0.86;
+  r.advance(6 * 60_000 + 1);
+  await r.ok();
+  assert.equal((await r.binding()).accountId, 'a');
+  assert.equal((await r.binding()).rebinds, undefined);
+  assert.equal(r.hitsB.length, 0);
+});
+
+test('idle reevaluation moves an auto session to the higher-usage priority #0 account', async (t) => {
+  const r = await rebindRig(t);
+  r.b.priority = 0;
+  r.b.usage = 1;
+  await r.ok();
+  assert.equal((await r.binding()).accountId, 'a');
+  r.b.usage = 0.75;
+  r.advance(6 * 60_000 + 1);
+  await r.ok();
+  assert.equal((await r.binding()).accountId, 'b');
+  assert.equal((await r.binding()).rebinds?.[0]?.reason, 'idle');
+  assert.equal(r.hitsB.length, 1);
+});
+
+test('a first binding and idle reevaluation select the same eligible Fable account', async (t) => {
+  const group = 'work';
+  const fable = 'claude-fable-5-1';
+  const r = await rebindRig(t, {}, group);
+  r.pool.setGroups({ [group]: ['a', 'b'] });
+  r.pool.setRoutes(parseRoutes([{ name: 'fable', match: [fable], accounts: ['a'], mode: 'prefer' }], 'claude'));
+  r.a.priority = 0;
+  r.a.windows['7d_oi'] = { usage: 0.1, resetsAt: null };
+  r.b.windows['7d_oi'] = { usage: 0.2, resetsAt: null };
+  await r.ok(originalMessages, {}, { model: fable });
+  assert.equal((await r.binding()).accountId, 'a');
+
+  r.a.windows['7d_oi'] = { usage: 1, resetsAt: null };
+  r.advance(6 * 60_000 + 1);
+  const fresh = await issueClaudeSession(group);
+  await r.ok(originalMessages, { 'x-claude-code-session-id': fresh }, {
+    model: fable, metadata: { user_id: JSON.stringify({ session_id: fresh }) },
+  });
+  await r.ok(originalMessages, {}, { model: fable });
+  const bindings = await loadSessions();
+  assert.equal(bindings[fresh]?.accountId, 'b');
+  assert.equal(bindings[r.id]?.accountId, bindings[fresh]?.accountId);
+  assert.equal(bindings[r.id]?.rebinds?.[0]?.reason, 'idle');
 });
 
 test('a one-hour cache marker extends the idle threshold', async (t) => {
@@ -242,9 +291,16 @@ test('a known shared limit moves before dispatch; a Fable-only rejection stays o
       'anthropic-ratelimit-unified-5h-status': 'allowed', 'anthropic-ratelimit-unified-7d_oi-status': 'rejected',
     });
   } });
+  r.a.priority = 0;
   await r.ok();
   r.a.windows['5h'] = { usage: 1, resetsAt: Date.now() + 60_000 };
   await r.ok();
+  const binding = await r.binding();
+  const fresh = await r.pool.resolveOrBindClaudeSession(await issueClaudeSession(), false);
+  assert.equal(fresh.status, 'ok');
+  assert.equal(fresh.binding?.accountId, binding.accountId);
+  assert.equal(binding.rebinds?.[0]?.reason, 'quota');
+  r.pool.release(fresh.account!);
   r.a.windows['5h'] = { usage: 0, resetsAt: null };
   const response = await r.send(originalMessages, {}, { model: 'claude-fable-5-1' });
   assert.equal(response.status, 429);
@@ -284,6 +340,7 @@ test('an explicit account and a legacy binding both stay pinned without a pin he
     if (legacy) await updateSessions((bindings) => { delete bindings[r.id]!.explicitAccount; });
     else assert.equal((await r.binding()).explicitAccount, true);
     r.a.usage = 0.9;
+    r.b.priority = 0;
     r.advance(7 * 60_000);
     await r.ok();
     const response = await r.send();

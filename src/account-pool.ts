@@ -247,6 +247,8 @@ export class AccountPool {
     const usage = rolled ? null : account.usage; const cooldownUntil = rolled ? null : account.cooldownUntil;
     const limit = lastResort ? 1 : this.threshold;
     if (!(account.enabled && !account.error && !excluded.has(account.id) && (!cooldownUntil || cooldownUntil <= now) && (usage === null || usage < limit))) return false;
+    // A partial quota reading can leave a known shared window exhausted even when routing usage is below the threshold.
+    if (this.provider.id === 'claude' && (account.retired || !account.credential.accountId?.trim() || this.claudeQuotaSpent(account, now))) return false;
     if (wantsFable && !this.servesFable(account)) return false;
     return true;
   }
@@ -412,7 +414,7 @@ export class AccountPool {
     return this.pick(this.scope(NO_EXCLUSIONS, route), wantsFable, route, this.lookOnly);
   }
 
-  // Initial account selection for a brand-new Claude session.
+  // Account selection for initial bindings and automatic Claude moves.
   pickClaudeInitial(wantsFable: boolean, route: Route | null = null, group?: string, requestExcluded = NO_EXCLUSIONS): RuntimeAccount | null {
     const excluded = this.scope(new Set([...requestExcluded, ...this.groupExclusions(group)]), route);
     return this.pick(excluded, wantsFable, route, this.availableNow);
@@ -451,19 +453,6 @@ export class AccountPool {
   private claudeQuotaSpent(account: RuntimeAccount, now: number): boolean {
     return windowExhausted(account.windows['5h'], now) || windowExhausted(account.windows['7d'], now)
       || (account.usage !== null && account.usage >= 1 && (account.resetsAt === null || account.resetsAt > now));
-  }
-
-  private claudeSharedUsage(account: RuntimeAccount, now: number): number | null {
-    const readings = ['5h', '7d'].map((name) => account.windows[name]).flatMap((window) =>
-      window?.usage != null && (window.resetsAt === null || window.resetsAt > now) ? [window.usage] : []);
-    if (readings.length) return Math.max(...readings);
-    return account.resetsAt === null || account.resetsAt > now ? account.usage : null;
-  }
-
-  private pickClaudeMove(binding: StoredSessionBinding, wantsFable: boolean, route: Route | null, excluded = NO_EXCLUSIONS): RuntimeAccount | null {
-    const now = Date.now();
-    const unavailable = this.accounts.filter((a) => a.retired || !a.credential.accountId?.trim() || this.claudeQuotaSpent(a, now)).map((a) => a.id);
-    return this.pickClaudeInitial(wantsFable, route, binding.group, new Set([...excluded, ...unavailable]));
   }
 
   private moveClaudeBinding(from: StoredSessionBinding, to: Pick<StoredSessionBinding, 'accountId' | 'credentialId' | 'actualAccountId'>, reason: ClaudeRebindReason): StoredSessionBinding {
@@ -547,12 +536,12 @@ export class AccountPool {
         if (current.group !== undefined && !this.groups[current.group]?.includes(bound.id)) return false;
         if (!sameClaudeBinding(current, binding)) {
           if (route?.mode === 'exclusive' && !this.isMember(route, bound)) return false;
-          if (this.claudeQuotaSpent(bound, Date.now()) || !this.claim(bound, excluded, wantsFable)) return false;
+          if (!this.claim(bound, excluded, wantsFable)) return false;
           reserved = bound;
           result = { account: bound, binding: current };
           return false;
         }
-        const target = this.pickClaudeMove(current, wantsFable, route, new Set([...excluded, current.accountId]));
+        const target = this.pickClaudeInitial(wantsFable, route, current.group, excluded);
         if (!target) return false;
         const next = this.moveClaudeBinding(current, { accountId: target.id, credentialId: target.credentialId, actualAccountId: target.credential.accountId }, 'quota');
         bindings[binding.sessionId] = next;
@@ -789,17 +778,10 @@ export class AccountPool {
           const reason = this.claudeColdReason(existing, cacheRequest);
           if (!reason) return modelUpdate;
           const bound = this.accounts.find((a) => a.id === existing.accountId && !a.retired);
-          if (!bound || !bound.enabled || bound.error || bound.credentialId !== existing.credentialId || bound.credential.accountId !== existing.actualAccountId) return modelUpdate;
+          if (!bound || bound.credentialId !== existing.credentialId || bound.credential.accountId !== existing.actualAccountId) return modelUpdate;
           if (existing.group !== undefined && !this.groups[existing.group]?.includes(bound.id)) return modelUpdate;
-          const now = Date.now();
-          if ((bound.cooldownUntil ?? 0) > now || this.atConcurrencyCap(bound) || this.claudeQuotaSpent(bound, now) || (wantsFable && !this.servesFable(bound))) return modelUpdate;
-          const target = this.pickClaudeMove(existing, wantsFable, route, new Set([bound.id]));
-          if (!target) return modelUpdate;
-          // Apply the margin to the shared windows the move is intended to
-          // balance. Fable eligibility is already part of candidate selection.
-          const load = this.claudeSharedUsage(bound, now);
-          const nextLoad = this.claudeSharedUsage(target, now);
-          if (load === null || nextLoad === null || nextLoad >= load || (load < 0.8 && Math.floor(load * 10) <= Math.floor(nextLoad * 10))) return modelUpdate;
+          const target = this.pickClaudeInitial(wantsFable, route, existing.group);
+          if (!target || target.id === bound.id) return modelUpdate;
           state.binding = bindings[sessionId] = this.moveClaudeBinding(existing, { accountId: target.id, credentialId: target.credentialId, actualAccountId: target.credential.accountId }, reason);
           state.reserved = target;
           state.move = reason;
