@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { rm, writeFile } from 'node:fs/promises';
-import test from 'node:test';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import test, { type TestContext } from 'node:test';
 import { AccountPool } from '../src/account-pool.js';
+import { claudeRebindSettings } from '../src/claude-rebind.js';
 import { createProxy } from '../src/proxy.js';
 import { claudeProvider, codexProvider } from '../src/providers.js';
 import { parseRoutes } from '../src/routes.js';
-import { issueClaudeSession, paths, updateSessions } from '../src/storage.js';
+import { issueClaudeSession, loadSessions, paths, updateSessions } from '../src/storage.js';
 import type { OAuthCredential, PersistedState, Provider, StoredAccount } from '../src/types.js';
 
 interface FakeUpstreamOptions {
@@ -14,7 +16,7 @@ interface FakeUpstreamOptions {
   onB?: (n: number, req: IncomingMessage, res: ServerResponse) => boolean | void;
 }
 
-async function createClaudeRig(options: FakeUpstreamOptions = {}, poolOptions: { priorityA?: number | null; priorityB?: number | null; maxConcurrent?: number } = {}) {
+async function createClaudeRig(options: FakeUpstreamOptions = {}, poolOptions: { priorityA?: number | null; priorityB?: number | null; maxConcurrent?: number; rebind?: boolean } = {}) {
   const hitsA: Array<{ path: string; headers: Record<string, string | string[] | undefined>; body: string }> = [];
   const hitsB: Array<{ path: string; headers: Record<string, string | string[] | undefined>; body: string }> = [];
 
@@ -57,6 +59,7 @@ async function createClaudeRig(options: FakeUpstreamOptions = {}, poolOptions: {
   const state: PersistedState = { version: 1, accounts: {} };
 
   const pool = new AccountPool(provider, [storedA, storedB], creds, state, 0.98, poolOptions.maxConcurrent ?? 16);
+  if (!poolOptions.rebind) pool.claudeRebind = { cold: false, onLimit: false };
   const events: string[] = [];
   const proxy = createProxy(pool, 'test-secret', (e) => { if (e) events.push(e); });
   await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
@@ -118,6 +121,204 @@ test('1. quota 429: account A quota error is returned to client, account B recei
     rig.close();
     await rm(paths().sessions, { force: true });
   }
+});
+
+const SONNET = 'claude-sonnet-4-6';
+const originalMessages = Array.from({ length: 8 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `turn ${i}` }));
+const compactMessages = [...originalMessages, { role: 'user', content: 'Summarize the conversation in <summary> tags.' }];
+const compactedMessages = [{ role: 'user', content: 'Summary of the previous conversation' }, { role: 'assistant', content: 'Understood' }, { role: 'user', content: 'Next turn' }];
+
+async function rebindRig(t: TestContext, options: FakeUpstreamOptions = {}, group?: string) {
+  const id = await issueClaudeSession(group);
+  const rig = await createClaudeRig(options, { rebind: true, priorityA: null, priorityB: null });
+  t.after(rig.close);
+  const [a, b] = rig.pool.accounts;
+  a!.usage = 0.1;
+  b!.usage = 0.2;
+  let clock = Date.now();
+  rig.pool.now = () => clock;
+  const send = (messages = originalMessages, headers: Record<string, string> = {}, body: Record<string, unknown> = {}) => rig.send({
+    'x-claude-code-session-id': id, ...headers,
+  }, { model: SONNET, messages, metadata: { user_id: JSON.stringify({ session_id: id, account_uuid: 'forwarded' }) }, ...body });
+  const ok = async (...args: Parameters<typeof send>) => {
+    const response = await send(...args);
+    assert.equal(response.status, 200);
+    await response.text();
+  };
+  const binding = async () => (await loadSessions())[id]!;
+  return { ...rig, id, a: a!, b: b!, send, ok, binding, advance: (ms: number) => { clock += ms; } };
+}
+
+function quotaReply(res: ServerResponse, message: string, headers: Record<string, string> = { 'anthropic-ratelimit-unified-5h-status': 'rejected' }): true {
+  res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '60', ...headers });
+  res.end(JSON.stringify({ error: { type: 'rate_limit_error', message } }));
+  return true;
+}
+
+test('both Claude rebind settings default on and validate independently', () => {
+  assert.deepEqual(claudeRebindSettings({}), { cold: true, onLimit: true });
+  assert.deepEqual(claudeRebindSettings({ claudeRebind: { cold: false } }), { cold: false, onLimit: true });
+  assert.deepEqual(claudeRebindSettings({ claudeRebind: { onLimit: false } }), { cold: true, onLimit: false });
+  assert.throws(() => claudeRebindSettings(JSON.parse('{"claudeRebind":{"cold":1}}')), /claudeRebind.cold/);
+});
+
+test('compaction stays on A; concurrent requests after compaction switch to B once', async (t) => {
+  const r = await rebindRig(t);
+  await r.ok();
+  r.a.usage = 0.86;
+  await r.ok(compactedMessages);
+  await r.ok(compactMessages);
+  assert.equal(r.hitsA.length, 3);
+  assert.equal(r.hitsB.length, 0);
+  const ledger = join(dirname(paths().sessions), '.sessions-ledger.json');
+  const previous = await readFile(ledger, 'utf8');
+  await Promise.all([r.ok(compactedMessages), r.ok(compactedMessages)]);
+  assert.equal(r.hitsA.length, 3);
+  assert.equal(r.hitsB.length, 2);
+  assert.equal(await readFile(ledger, 'utf8'), previous);
+  const { rebinds, accountId } = await r.binding();
+  assert.equal(accountId, 'b');
+  assert.deepEqual(rebinds, [{ from: 'a', to: 'b', at: r.pool.now(), reason: 'compaction' }]);
+  assert(r.events.some((line) => line.includes('Claude rebind a → b (compaction)')));
+});
+
+test('warm turns and small usage differences preserve affinity; idle over six minutes can move', async (t) => {
+  const r = await rebindRig(t);
+  await r.ok();
+  r.a.usage = 0.24;
+  r.advance(6 * 60_000 + 1);
+  await r.ok();
+  r.a.usage = 0.4;
+  r.advance(6 * 60_000);
+  await r.ok();
+  assert.equal(r.hitsA.length, 3);
+  r.advance(6 * 60_000 + 1);
+  await r.ok();
+  assert.equal(r.hitsB.length, 1);
+  assert.equal((await r.binding()).rebinds?.[0]?.reason, 'idle');
+});
+
+test('a one-hour cache marker extends the idle threshold', async (t) => {
+  const r = await rebindRig(t);
+  await r.ok(originalMessages, {}, { system: [{ type: 'text', text: 'system', cache_control: { type: 'ephemeral', ttl: '1h' } }] });
+  r.a.usage = 0.9;
+  r.advance(60 * 60_000);
+  await r.ok();
+  assert.equal(r.hitsB.length, 0);
+  r.advance(61 * 60_000 + 1);
+  await r.ok();
+  assert.equal(r.hitsB.length, 1);
+});
+
+test('quota replay rewrites account metadata, persists the binding, and does not force a return', async (t) => {
+  const r = await rebindRig(t, { onA: (n, _req, res) => n === 2 && quotaReply(res, 'Usage limit reached', {}) || undefined });
+  await r.ok();
+  await r.ok();
+  r.a.cooldownUntil = null;
+  r.a.usage = 0;
+  await r.ok();
+  assert.equal(r.hitsA.length, 2);
+  assert.equal(r.hitsB.length, 2);
+  const aBody = JSON.parse(r.hitsA[1]!.body);
+  const bBody = JSON.parse(r.hitsB[0]!.body);
+  assert.equal(JSON.parse(aBody.metadata.user_id).account_uuid, 'uuid-a');
+  assert.equal(JSON.parse(bBody.metadata.user_id).account_uuid, 'uuid-b');
+  assert.deepEqual(aBody.messages, bBody.messages);
+  const binding = await r.binding();
+  assert.equal(binding.rebinds?.[0]?.reason, 'quota');
+  assert.equal(binding.actualAccountId, 'uuid-b');
+  const restarted = await createClaudeRig({}, { rebind: true });
+  t.after(restarted.close);
+  const response = await restarted.send({ 'x-claude-code-session-id': r.id }, { model: SONNET, messages: originalMessages });
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.equal(restarted.hitsA.length, 0);
+  assert.equal(restarted.hitsB.length, 1);
+});
+
+test('a known shared limit moves before dispatch; a Fable-only rejection stays on the account', async (t) => {
+  const r = await rebindRig(t, { onB: (n, _req, res) => {
+    if (n === 2) return quotaReply(res, 'Fable weekly limit', {
+      'anthropic-ratelimit-unified-5h-status': 'allowed', 'anthropic-ratelimit-unified-7d_oi-status': 'rejected',
+    });
+  } });
+  await r.ok();
+  r.a.windows['5h'] = { usage: 1, resetsAt: Date.now() + 60_000 };
+  await r.ok();
+  r.a.windows['5h'] = { usage: 0, resetsAt: null };
+  const response = await r.send(originalMessages, {}, { model: 'claude-fable-5-1' });
+  assert.equal(response.status, 429);
+  await response.text();
+  assert.equal(r.hitsA.length, 1);
+  assert.equal(r.hitsB.length, 2);
+  assert.equal((await r.binding()).accountId, 'b');
+});
+
+test('an exhausted pool preserves the original quota reply; a 400 restores the binding', async (t) => {
+  for (const rejectsConversation of [false, true]) {
+    const r = await rebindRig(t, {
+      onA: (_n, _req, res) => quotaReply(res, 'Original quota error'),
+      onB: (_n, _req, res) => {
+        if (!rejectsConversation) return quotaReply(res, 'Second quota error');
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end('{"error":"Synthetic incompatible tool result"}');
+        return true;
+      },
+    });
+    const response = await r.send();
+    assert.equal(response.status, 429);
+    assert.equal(response.headers.get('retry-after'), '60');
+    assert.match(await response.text(), /Original quota error/);
+    assert.equal(r.hitsA.length, 1);
+    assert.equal(r.hitsB.length, 1);
+    const binding = await r.binding();
+    assert.equal(binding.accountId, rejectsConversation ? 'a' : 'b');
+    assert.deepEqual(binding.rebinds?.map((move) => move.reason), rejectsConversation ? ['quota', 'quota-rejected'] : ['quota']);
+  }
+});
+
+test('an explicit account and a legacy binding both stay pinned without a pin header on later turns', async (t) => {
+  for (const legacy of [false, true]) {
+    const r = await rebindRig(t, { onA: (n, _req, res) => n === 3 && quotaReply(res, 'Pinned quota error') || undefined });
+    await r.ok(originalMessages, legacy ? {} : { 'x-teamai-account': 'a' });
+    if (legacy) await updateSessions((bindings) => { delete bindings[r.id]!.explicitAccount; });
+    else assert.equal((await r.binding()).explicitAccount, true);
+    r.a.usage = 0.9;
+    r.advance(7 * 60_000);
+    await r.ok();
+    const response = await r.send();
+    assert.equal(response.status, 429);
+    await response.text();
+    assert.equal(r.hitsB.length, 0);
+    assert.equal((await r.binding()).accountId, 'a');
+  }
+});
+
+test('a quota retry stays inside the recorded group and an exclusive route', async (t) => {
+  for (const group of ['a-only', undefined]) {
+    const r = await rebindRig(t, { onA: (_n, _req, res) => quotaReply(res, 'Quota') }, group);
+    if (group) r.pool.setGroups({ [group]: ['a'] });
+    else r.pool.setRoutes(parseRoutes([{ name: 'only-a', match: [SONNET], accounts: ['a'], mode: 'exclusive' }], 'claude'));
+    const response = await r.send();
+    assert.equal(response.status, 429);
+    await response.text();
+    assert.equal(r.hitsB.length, 0);
+    assert.equal((await r.binding()).accountId, 'a');
+  }
+});
+
+test('a failure in a started Claude stream never replays the request', async (t) => {
+  const r = await rebindRig(t, { onA: (_n, _req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('event: message_start\ndata: {}\n\n');
+    res.end('event: error\ndata: {"type":"error","error":{"type":"overloaded_error"}}\n\n');
+    return true;
+  } });
+  const response = await r.send();
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /overloaded_error/);
+  assert.equal(r.hitsB.length, 0);
+  assert.equal((await r.binding()).accountId, 'a');
 });
 
 test('2. initial request quota 429: first request on account A returns 429, account B receives 0 requests', async () => {

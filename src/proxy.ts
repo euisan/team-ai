@@ -2,10 +2,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Socket } from 'node:net';
 import { claudeWarmToken } from './claude-warm-auth.js';
+import { claudeCacheRequest, claudeUsageLimit } from './claude-rebind.js';
 import { AccountPool } from './account-pool.js';
 import { ActivityLog, type ActivitySink } from './activity.js';
 import type { Route } from './routes.js';
-import type { Provider, RuntimeAccount } from './types.js';
+import type { Provider, RuntimeAccount, StoredSessionBinding } from './types.js';
 import { gateCodexCapacityPreamble, isCapacityOverloadBody } from './codex-capacity.js';
 
 // Upper bound on waiting for upstream response headers only. Never applies to the body.
@@ -269,7 +270,7 @@ export function createProxy(pool: AccountPool, clientToken: string, onChange: (e
         const route = pool.routeFor(typeof model === 'string' ? model : null);
         if (route) safely(() => activity.update(id, { route: route.name }));
         if (pool.provider.id === 'claude') {
-          await dispatchClaude(req, res, body, path, pool, onChange, track, route, pinnedAccount);
+          await dispatchClaude(req, res, body, parsed, path, pool, onChange, track, route, pinnedAccount);
         } else {
           await dispatch(req, res, body, path, pool, sessionKey(pool.provider, req, body), onChange, track, route, pinnedAccount);
         }
@@ -288,7 +289,7 @@ export function createProxy(pool: AccountPool, clientToken: string, onChange: (e
 
 function extractCanonicalSessionId(
   req: IncomingMessage,
-  body: Buffer,
+  body: unknown,
 ): {
   sessionId: string | null;
   error?: { status: number; message: string };
@@ -329,26 +330,15 @@ function extractCanonicalSessionId(
     }
   }
 
-  if (body.length > 0) {
+  const rawIdentity = (body as { metadata?: { user_id?: unknown } } | null)?.metadata?.user_id;
+  if (typeof rawIdentity === 'string' && rawIdentity.trim()) {
     try {
-      const parsed = JSON.parse(body.toString('utf8')) as Record<string, unknown>;
-      if (parsed && typeof parsed.metadata === 'object' && parsed.metadata !== null) {
-        const meta = parsed.metadata as Record<string, unknown>;
-        if (typeof meta.user_id === 'string' && meta.user_id.trim()) {
-          try {
-            const bodyIdentity = JSON.parse(meta.user_id) as Record<string, unknown>;
-            if (typeof bodyIdentity?.session_id === 'string') {
-              const err = addId(bodyIdentity.session_id, 'metadata');
-              if (err) return { sessionId: null, error: err };
-            }
-          } catch {
-            // ignore non-JSON user_id
-          }
-        }
+      const identity = JSON.parse(rawIdentity) as { session_id?: unknown } | null;
+      if (typeof identity?.session_id === 'string') {
+        const err = addId(identity.session_id, 'metadata');
+        if (err) return { sessionId: null, error: err };
       }
-    } catch {
-      // ignore non-JSON body
-    }
+    } catch { /* ignore non-JSON user_id */ }
   }
 
   if (ids.length === 0) {
@@ -463,6 +453,7 @@ async function dispatchClaude(
   req: IncomingMessage,
   res: ServerResponse,
   body: Buffer,
+  parsed: unknown,
   path: string,
   pool: AccountPool,
   onChange: (event?: string) => void,
@@ -470,14 +461,35 @@ async function dispatchClaude(
   route: Route | null = null,
   pinnedAccount: string | null = null
 ): Promise<void> {
-  const sessionExtraction = extractCanonicalSessionId(req, body);
+  const sessionExtraction = extractCanonicalSessionId(req, parsed);
   if (sessionExtraction.error) {
     json(res, sessionExtraction.error.status, { error: sessionExtraction.error.message });
     return;
   }
   const canonicalSessionId = sessionExtraction.sessionId;
+  const isGeneration = req.method === 'POST' && new URL(path, 'http://localhost').pathname === '/v1/messages';
+  const wantsFable = pool.provider.usesFableBudget?.(path, body) ?? false;
+  const fixedAccountPath = pinnedAccount !== null || new URL(req.url || '/', 'http://localhost').pathname.startsWith('/tc-acct/');
+  const cacheRequest = canonicalSessionId && !fixedAccountPath && isGeneration ? claudeCacheRequest(parsed, req.headers['anthropic-beta']) : undefined;
+  const excluded = new Set<string>();
+  let quotaMoves = 0;
+  let quotaFallback: (() => void) | undefined;
+  let rollbackTo: StoredSessionBinding | undefined;
+  const retryLimit = async (from: StoredSessionBinding, reply: () => void) => {
+    if (!cacheRequest || cacheRequest.compact || from.explicitAccount !== false || quotaMoves >= 2 || res.destroyed || res.headersSent) return null;
+    excluded.add(from.accountId);
+    const next = await pool.retryClaudeQuota(from, wantsFable, route, excluded);
+    if (!next) return null;
+    if (res.destroyed) { pool.release(next.account); return null; }
+    quotaFallback ??= reply;
+    rollbackTo = next.reason ? (rollbackTo ?? from) : undefined;
+    quotaMoves++;
+    if (next.reason) onChange(`Claude rebind ${from.accountId} → ${next.binding.accountId} (quota)`);
+    return next;
+  };
 
   let account: RuntimeAccount | null = null;
+  let binding: StoredSessionBinding | undefined;
 
   if (!canonicalSessionId) {
     if (pinnedAccount && secureEqual(String(req.headers['x-teamai-warm-token'] || ''), claudeWarmToken(pool))) {
@@ -496,7 +508,6 @@ async function dispatchClaude(
       return;
     }
   } else {
-    const wantsFable = pool.provider.usesFableBudget?.(path, body) ?? false;
     const expectedGroup = req.headers['x-teamai-group'];
     const accountExtraction = extractRequestedAccount(req);
     if (accountExtraction.error) {
@@ -504,7 +515,7 @@ async function dispatchClaude(
       return;
     }
     const requestedAccount = accountExtraction.accountId;
-    const resolution = await pool.resolveOrBindClaudeSession(canonicalSessionId, wantsFable, route, typeof expectedGroup === 'string' ? expectedGroup : undefined, requestedAccount);
+    const resolution = await pool.resolveOrBindClaudeSession(canonicalSessionId, wantsFable, route, typeof expectedGroup === 'string' ? expectedGroup : undefined, requestedAccount, cacheRequest);
     track.setGroup?.(resolution.group ?? null);
     if (resolution.status === 'group_mismatch') { json(res, 409, { error: 'Requested group differs from the session group; resume with its original group or omit --group and TEAMAI_GROUP' }); return; }
     if (resolution.status === 'group_unavailable') { json(res, 503, { error: 'Session group is missing or no longer contains its bound account; binding unchanged' }); return; }
@@ -530,13 +541,17 @@ async function dispatchClaude(
       json(res, 503, { error: 'Claude session is bound to an account that is disabled' });
       return;
     }
-    if (resolution.status === 'cooldown') {
-      const retryAfterSec = Math.max(1, Math.ceil((resolution.retryAfterMs ?? 1000) / 1000));
-      json(res, 429, { error: `Claude session bound account is in cooldown (${resolution.cooldownReason || 'quota'})` }, {
-        'retry-after': String(retryAfterSec),
-        'x-teamai-429-reason': resolution.cooldownReason || 'quota',
+    if (resolution.status === 'cooldown' || resolution.status === 'quota') {
+      const cause = resolution.cooldownReason || 'quota';
+      const reply = () => json(res, 429, { error: resolution.status === 'quota'
+        ? 'Claude session bound account quota exhausted' : `Claude session bound account is in cooldown (${cause})` }, {
+        'retry-after': String(Math.max(1, Math.ceil((resolution.retryAfterMs ?? 1000) / 1000))),
+        'x-teamai-429-reason': cause,
       });
-      return;
+      const next = cause === 'quota' && resolution.binding ? await retryLimit(resolution.binding, reply) : null;
+      if (!next) { if (!res.destroyed) reply(); return; }
+      account = next.account;
+      binding = next.binding;
     }
     if (resolution.status === 'busy') {
       json(res, 429, { error: 'Claude session bound account is at concurrency capacity' }, {
@@ -566,11 +581,18 @@ async function dispatchClaude(
       return;
     }
 
-    account = resolution.account;
+    account ??= resolution.account;
+    binding ??= resolution.binding;
+    if (resolution.move && binding) {
+      const move = binding.rebinds?.at(-1);
+      if (move) onChange(`Claude rebind ${move.from} → ${move.to} (${move.reason})`);
+    }
   }
 
-  const boundCredentialId = account.credentialId;
-  const boundActualAccountId = account.credential.accountId;
+  let boundCredentialId = binding?.credentialId ?? account.credentialId;
+  let boundActualAccountId = binding?.actualAccountId ?? account.credential.accountId;
+  let finishCache = binding && cacheRequest && binding.explicitAccount === false ? pool.trackClaudeCache(binding, cacheRequest) : undefined;
+  let completed = false;
 
   try {
     track.setAccount(account.label, route ? !pool.isMember(route, account) : undefined);
@@ -651,6 +673,10 @@ async function dispatchClaude(
         if (res.headersSent) { res.end(); return; }
 
         const decision = pool.provider.classifyFailure(response.status, response.headers, errorBody);
+        if (decision.kind === 'transient' && response.status === 429 && pool.claudeRebind.onLimit
+          && binding?.explicitAccount === false && cacheRequest && !cacheRequest.compact && !wantsFable && claudeUsageLimit(errorBody)) {
+          decision.kind = 'quota';
+        }
         if (decision.kind === 'quota' || decision.kind === 'model-quota') {
           pool.commitProbeFromQuotaRejection(path, incomingHeaders(req), body, response.headers);
           if (decision.kind === 'model-quota') {
@@ -659,9 +685,27 @@ async function dispatchClaude(
             pool.cooldown(account, decision.retryAfterMs, 'quota');
           }
           onChange(`${pool.provider.label} ${req.method} ${path} → ${account.label} ${response.status} ${decision.kind}`);
-          copyHeaders(response, res);
-          res.writeHead(response.status);
-          res.end(errorBody);
+          const reply = () => { copyHeaders(response, res); res.writeHead(response.status); res.end(errorBody); };
+          const next = decision.kind === 'quota' && binding ? await retryLimit(binding, reply) : null;
+          if (next) {
+            finishCache?.();
+            pool.release(account);
+            account = next.account;
+            binding = next.binding;
+            boundCredentialId = binding.credentialId;
+            boundActualAccountId = binding.actualAccountId;
+            finishCache = cacheRequest ? pool.trackClaudeCache(binding, cacheRequest) : undefined;
+            track.setAccount(account.label, route ? !pool.isMember(route, account) : undefined);
+            continue;
+          }
+          if (!res.destroyed) (quotaFallback ?? reply)();
+          return;
+        }
+        if (response.status === 400 && binding && quotaFallback) {
+          if (rollbackTo && await pool.restoreClaudeBinding(binding, rollbackTo)) {
+            onChange(`Claude rebind ${binding.accountId} → ${rollbackTo.accountId} (quota-rejected)`);
+          }
+          if (!res.destroyed) quotaFallback();
           return;
         }
         if (decision.kind === 'transient') {
@@ -722,9 +766,11 @@ async function dispatchClaude(
         track.cut = true;
         throw streamErr;
       }
+      completed = watcher ? watcher.ended === 'completed' : res.writableEnded;
       return;
     }
   } finally {
+    finishCache?.(completed);
     pool.release(account);
   }
 }
