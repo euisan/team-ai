@@ -1,6 +1,8 @@
 # Design: moving a pinned Claude session to another account
 
-Status: proposal, not implemented. Date: 2026-12-04. Base: `main` at a2f9af0.
+This study describes the relay at `main` commit `a2f9af0` on 2026-12-04. PR #59
+shipped automatic cold-cache and shared-quota moves. PR #60 adds pin-intent
+changes and an explicit target. The options below record the original proposal.
 
 Today every Claude Code session stays on its first account for life (see
 README, "Claude session pinning and resumption"). A long-running conversation
@@ -260,8 +262,10 @@ re-evaluates the choice anyway.
   unchanged.
 - **`teamai adopt claude`** still records an unbound session's first account.
   Adopting an already-bound session under another account stays refused. A
-  separate admin command, `teamai rebind claude <session> --account <a>`, would
-  use the same CAS and could ship before any automation.
+  separate admin command, `teamai rebind claude <session> --to <account>`, moves
+  an existing binding under the session lock and records a `manual` history entry.
+  The default preserves the current intent. `--pin` pins the target and an
+  existing explicit pin requires `--force`.
 - **Retention and group-edit refusal** read the binding's current account and
   need no change.
 - **Docs.** README "Claude session pinning and resumption", AGENTS.md and the
@@ -282,6 +286,18 @@ re-evaluates the choice anyway.
 7. Should a Claude reset credit be spent on the bound account before a quota
    move?
 8. Should `--account` sessions stay pinned for life? The recommendation is yes.
+
+### Account priority after binding
+
+The picker uses priority to rank eligible targets. Cold moves weigh the shared
+quota improvement against the current account, so a session can leave priority
+`#0` for a lower-priority account. An explicit `--to` move lets an operator
+choose when to move back and whether to pin the target. Possible automatic
+policies include keeping the current priority `#0` account through cold
+reevaluation while it has quota, or preferring an eligible `#0` account at a
+cold reevaluation even when the shared quota improvement is below the current
+threshold. A quota-triggered move still needs an eligible account with quota
+and remains subject to the session group and exclusive route.
 
 ## 7. Limits of this study
 

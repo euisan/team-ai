@@ -470,6 +470,8 @@ async function dispatchClaude(
   const isGeneration = req.method === 'POST' && new URL(path, 'http://localhost').pathname === '/v1/messages';
   const wantsFable = pool.provider.usesFableBudget?.(path, body) ?? false;
   const fixedAccountPath = pinnedAccount !== null || new URL(req.url || '/', 'http://localhost').pathname.startsWith('/tc-acct/');
+  const requestedModel = (parsed as { model?: unknown } | null)?.model;
+  const model = isGeneration && !fixedAccountPath && typeof requestedModel === 'string' && requestedModel.length <= 256 ? requestedModel || undefined : undefined;
   const cacheRequest = canonicalSessionId && !fixedAccountPath && isGeneration ? claudeCacheRequest(parsed, req.headers['anthropic-beta']) : undefined;
   const excluded = new Set<string>();
   let quotaMoves = 0;
@@ -515,7 +517,7 @@ async function dispatchClaude(
       return;
     }
     const requestedAccount = accountExtraction.accountId;
-    const resolution = await pool.resolveOrBindClaudeSession(canonicalSessionId, wantsFable, route, typeof expectedGroup === 'string' ? expectedGroup : undefined, requestedAccount, cacheRequest);
+    const resolution = await pool.resolveOrBindClaudeSession(canonicalSessionId, wantsFable, route, typeof expectedGroup === 'string' ? expectedGroup : undefined, requestedAccount, cacheRequest, model);
     track.setGroup?.(resolution.group ?? null);
     if (resolution.status === 'group_mismatch') { json(res, 409, { error: 'Requested group differs from the session group; resume with its original group or omit --group and TEAMAI_GROUP' }); return; }
     if (resolution.status === 'group_unavailable') { json(res, 503, { error: 'Session group is missing or no longer contains its bound account; binding unchanged' }); return; }
@@ -591,7 +593,8 @@ async function dispatchClaude(
 
   let boundCredentialId = binding?.credentialId ?? account.credentialId;
   let boundActualAccountId = binding?.actualAccountId ?? account.credential.accountId;
-  let finishCache = binding && cacheRequest && binding.explicitAccount === false ? pool.trackClaudeCache(binding, cacheRequest) : undefined;
+  // Cache activity already in flight can inform the next turn if pin intent changes.
+  let finishCache = binding && cacheRequest ? pool.trackClaudeCache(binding, cacheRequest) : undefined;
   let completed = false;
 
   try {

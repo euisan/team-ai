@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { prepareClaudeArgs, requestClaudeAdopt } from './claude-session-control.js';
+import { prepareClaudeArgs, requestClaudeAdopt, requestClaudeRebind } from './claude-session-control.js';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -50,6 +50,8 @@ async function main(): Promise<void> {
     case 'tui': await runTui(); break;
     case 'route': case 'routes': await route(); break;
     case 'adopt': await adopt(); break;
+    case 'rebind': await rebind(); break;
+    case 'sessions': await sessions(); break;
     case 'capture': {
       const level = flag('--redact') ?? 'partial'; if (!isRedactLevel(level)) throw new Error('--redact must be partial, full or none');
       const result = await captureDashboard({ level, outDir: flag('--out'), width: process.stdout.columns });
@@ -159,6 +161,48 @@ async function adopt(): Promise<void> {
   if (status === 201) { console.log(`Adopted Claude session ${body.sessionId}: first account ${body.account}`); return; }
   if (status === 200) { console.log(`Claude session ${body.sessionId} is already bound to ${body.account}`); return; }
   throw new Error(`${body.error || 'adoption refused'} (control ${status})`);
+}
+
+async function rebind(): Promise<void> {
+  const usage = 'Usage: teamai rebind claude <session-id> (--auto [--force] | --pin | --to <account> [--pin] [--force])';
+  const [id, sessionId, mode, ...options] = args;
+  if (id !== 'claude' || !sessionId) throw new Error(usage);
+  let request: Parameters<typeof requestClaudeRebind>[2];
+  if (mode === '--to') {
+    const [account, ...flags] = options;
+    if (!account?.trim() || account.startsWith('--') || flags.some((flag) => flag !== '--pin' && flag !== '--force')
+      || new Set(flags).size !== flags.length) throw new Error(usage);
+    request = { account, pin: flags.includes('--pin'), force: flags.includes('--force') };
+  } else {
+    if ((mode !== '--auto' && mode !== '--pin') || options.length > 1
+      || (options.length && (mode !== '--auto' || options[0] !== '--force'))) throw new Error(usage);
+    request = { intent: mode === '--pin' ? 'pinned' : 'auto', force: options[0] === '--force' };
+  }
+  if (!(await runningPid())) throw new Error('TeamAI server is not running. Start the relay with teamai server or teamai start.');
+  const { status, body } = await requestClaudeRebind(await loadConfig(), sessionId, request);
+  const moving = 'account' in request;
+  if (status === 200 && body.sessionId && moving && body.account && body.intent && typeof body.moved === 'boolean') {
+    console.log(`Claude session ${body.sessionId} ${body.moved ? 'moved to' : 'is already bound to'} ${body.account} (${body.intent})`);
+    return;
+  }
+  if (status === 200 && body.sessionId && 'intent' in request && body.intent === request.intent) {
+    console.log(`Claude session ${body.sessionId} pin intent is ${body.intent}`);
+    return;
+  }
+  const reason = body.error ?? (status === 404 ? 'Update and restart the relay to use this command'
+    : moving ? 'Relay did not confirm the target account' : 'Relay did not confirm the pin intent');
+  throw new Error(`${reason} (control ${status})`);
+}
+
+async function sessions(): Promise<void> {
+  if (args.length) throw new Error('Usage: teamai sessions');
+  const bindings = Object.values(await loadSessions()).filter((binding) => binding.provider === 'claude');
+  if (!bindings.length) { console.log('No recorded Claude sessions'); return; }
+  console.log('SESSION ID\tPIN INTENT\tACCOUNT');
+  for (const { sessionId, explicitAccount, accountId } of bindings) {
+    const intent = explicitAccount === undefined ? 'legacy' : explicitAccount ? 'pinned' : 'auto';
+    console.log(`${sessionId}\t${intent}\t${accountId}`);
+  }
 }
 
 // Reset credits per account, from what the server last recorded.
@@ -284,6 +328,12 @@ Usage:
                                        Record a Claude session that started
                                        under an older relay as first bound to
                                        <account> (on the running relay)
+  teamai rebind claude <session-id> (--auto [--force] | --pin)
+                                       Change which rebinding rules apply to
+                                       a Claude session on the running relay
+  teamai rebind claude <session-id> --to <account> [--pin] [--force]
+                                       Move a Claude session to a named account
+  teamai sessions                      List Claude bindings and pin intent
   teamai capture [--redact partial|full|none] [--out DIR]
                                        Save the dashboard as .txt and .png,
                                        account addresses masked (no TTY needed)

@@ -4,7 +4,7 @@
 
 > **翻译滞后说明：** 本译文尚未反映英文 README 的近期变更（自进行中 Activity 显示起新增的功能和配置项）。行为与配置请以[英文 README](README.md) 为准。
 
-> **新增待译内容：** Codex 上游容量错误重试和 `codexCapacity*` 设置、Claude keep-warm 与 `warmup.claude` / `warmup.codex` 设置，以及 Claude 会话重新绑定的详细规则和 `claudeRebind` 设置尚未翻译，请参阅[英文版](README.md)。
+> **新增待译内容：** Codex 上游容量错误重试和 `codexCapacity*` 设置、Claude keep-warm 与 `warmup.claude` / `warmup.codex` 设置，以及 Claude 会话重新绑定的详细规则、`teamai rebind` 与 `teamai sessions` 命令和 `claudeRebind` 设置尚未翻译。手动切换账号（`teamai rebind claude … --to`）也请参阅[英文版](README.md#claude-session-pinning-and-resumption)。
 
 TeamAI 是面向 **Claude Code** 和官方 **Codex CLI** 的本地多账号中继。它为每个服务商维护独立的账号池。对于 Codex CLI，当所选订阅账号不可用或配额耗尽时，会换另一个账号重试请求。Claude Code 会话在 `sessions.json` 中记录当前账号。自动分配的会话可在缓存失效或共享配额耗尽时切换账号。
 
@@ -85,7 +85,7 @@ TeamAI 用 `sessions.json` 和持久账本跟踪当前账号。重新绑定会�
 - **轮次、压缩和子请求：** 使用相同规范 ID 的请求适用当前绑定和重新绑定规则。 子代理或会话内 `/resume`、`/clear`、fork 若使用未登记 ID 将被拒绝。中继不会根据正文推断父会话或登记 ID。兼容性要求客户端保持 ID；测试使用合成请求，未使用真实订阅会话。
 - **恢复 (`--resume`, `--continue`)：** 直接传递参数，不登记新 ID。只有已记录绑定的 ID 才能恢复。未经证明的会话返回 `409`，存储缺失或不一致返回 `500`。使用选择器或名称恢复时，最终 ID 也必须已有绑定。
 - **存储和迁移：** 登记、账本校验及绑定使用同一个跨进程文件锁。文件缺失、不可读、损坏、不一致、删除条目后重启及绑定写入中断均返回 `500`。完整旧绑定与一致的旧账本仍可使用；没有记录的对话不会自动迁入（见下文 adopt）。修复时应恢复一致的备份，而不是删除文件。内部账号预热使用进程专用令牌，不能登记对话 ID。
-- **接管登记前已在运行的会话（adopt）：** 升级后，在旧中继下启动的 Claude 会话没有登记，会返回 `409`。管理员可以显式记录：`teamai adopt claude <会话 ID> --account <账号>`（`<账号>` 为 `teamai accounts` 显示的标签或 id）通过运行中中继的认证控制端口（`POST /claude/sessions/adopt`，正文 `{"sessionId", "account"}`）发出请求。中继从自己的账号池取出凭据和实际账号 ID，在会话锁内一并写入绑定和账本记录；凭据既不发送也不返回。**所选账号即成为该会话的初始账号**：此后只使用该账号，配额耗尽、禁用或出错时也不会切换到其他账号，因此请选择会话实际使用的账号。用同一账号重复执行不做任何改变并直接成功；其他账号、仍为 `pending` 的中继签发 ID、已禁用/已删除/不存在的账号以及无效 ID 均被拒绝；存储损坏时不写入任何内容并返回 `500`。会话 ID 是 Claude Code 通过 `x-claude-code-session-id` 发送的完整值（即 `~/.claude/projects/` 下对话记录文件的文件名）。
+- **接管登记前已在运行的会话（adopt）：** 升级后，在旧中继下启动的 Claude 会话没有登记，会返回 `409`。管理员可以显式记录：`teamai adopt claude <会话 ID> --account <账号>`（`<账号>` 为 `teamai accounts` 显示的标签或 id）通过运行中中继的认证控制端口（`POST /claude/sessions/adopt`，正文 `{"sessionId", "account"}`）发出请求。中继从自己的账号池取出凭据和实际账号 ID，在会话锁内一并写入绑定和账本记录；凭据既不发送也不返回。**所选账号即成为该会话的初始账号**：会话固定在该账号，直到使用 `teamai rebind` 更改绑定模式。请选择会话实际使用的账号。用同一账号重复执行不做任何改变并直接成功；其他账号、仍为 `pending` 的中继签发 ID、已禁用/已删除/不存在的账号以及无效 ID 均被拒绝；存储损坏时不写入任何内容并返回 `500`。会话 ID 是 Claude Code 通过 `x-claude-code-session-id` 发送的完整值（即 `~/.claude/projects/` 下对话记录文件的文件名）。
 
 [Claude Code CLI 文档](https://code.claude.com/docs/en/cli-reference) 说明 UUID、恢复及 fork 创建新 ID 的行为。[钩子文档](https://code.claude.com/docs/en/hooks#common-input-fields) 区分会话 ID 与子代理 ID，但不保证所有功能及版本的 HTTP 头行为。
 

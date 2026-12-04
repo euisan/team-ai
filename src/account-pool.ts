@@ -50,6 +50,11 @@ interface ClaudeCacheActivity {
   compacted?: number;
 }
 
+type ClaudeMoveResult =
+  | { status: 'ok'; account: string; intent: 'auto' | 'pinned' | 'legacy'; moved: boolean }
+  | { status: 'missing' | 'pending' | 'force_required' | 'unknown_account' }
+  | { status: 'invalid_target'; reason: string };
+
 function sameClaudeBinding(a: StoredSessionBinding, b: StoredSessionBinding): boolean {
   return a.accountId === b.accountId && a.credentialId === b.credentialId && a.actualAccountId === b.actualAccountId
     && a.group === b.group && a.boundAt === b.boundAt && (a.rebinds?.length ?? 0) === (b.rebinds?.length ?? 0);
@@ -467,6 +472,60 @@ export class AccountPool {
       rebinds: [...(from.rebinds ?? []), { from: from.accountId, to: to.accountId, at, reason }] };
   }
 
+  async moveClaudeSession(sessionId: string, ref: string, pin: boolean, force: boolean): Promise<ClaudeMoveResult> {
+    let result: ClaudeMoveResult = { status: 'missing' };
+    await updateSessions((bindings, pending) => {
+      const current = bindings[sessionId];
+      if (current?.provider !== 'claude') {
+        result = { status: pending.has(sessionId) ? 'pending' : 'missing' };
+        return false;
+      }
+      if (current.explicitAccount === true && !force) {
+        result = { status: 'force_required' };
+        return false;
+      }
+      const resolved = resolveClaudeAccountRef(this.accounts, ref);
+      if (!resolved.ok) {
+        result = resolved.reason === 'ambiguous' ? { status: 'invalid_target', reason: resolved.error } : { status: 'unknown_account' };
+        return false;
+      }
+      const target = resolved.account;
+      const actualAccountId = target.credential.accountId;
+      const now = Date.now();
+      // Without a recorded model, any exclusive route could apply to the next
+      // request. With a model, use today's first matching route for that model.
+      const routes = current.lastClaudeModel === undefined ? this.routes : [this.routeFor(current.lastClaudeModel)];
+      const excluded = routes.find((route) => route?.mode === 'exclusive' && !this.isMember(route, target));
+      let reason: string | undefined;
+      if (current.group !== undefined && !this.groups[current.group]?.includes(target.id)) reason = `outside session group "${current.group}"`;
+      else if (excluded) reason = `excluded by exclusive route "${excluded.name}"`;
+      else if (!target.enabled) reason = 'disabled';
+      else if (target.error) reason = 'account is in error';
+      else if ((target.cooldownUntil ?? 0) > now) reason = 'in cooldown';
+      else if (this.claudeQuotaSpent(target, now)) reason = 'shared quota exhausted';
+      else if (!actualAccountId?.trim()) reason = 'credential has no account id';
+      else if (target.id === current.accountId && (target.credentialId !== current.credentialId
+        || actualAccountId !== current.actualAccountId)) reason = 'credential identity changed';
+      if (reason) {
+        result = { status: 'invalid_target', reason };
+        return false;
+      }
+      const moved = target.id !== current.accountId;
+      const intent = pin || current.explicitAccount === true ? 'pinned' : current.explicitAccount === false ? 'auto' : 'legacy';
+      result = { status: 'ok', account: target.label || target.id, intent, moved };
+      if (moved) {
+        const binding = this.moveClaudeBinding(current, { accountId: target.id, credentialId: target.credentialId, actualAccountId }, 'manual');
+        binding.ignoreAccountPin = true;
+        if (pin) binding.explicitAccount = true;
+        bindings[sessionId] = binding;
+      } else if (pin && current.explicitAccount !== true) {
+        current.explicitAccount = true;
+        if (!current.rebinds?.some((move) => move.reason === 'manual')) delete current.ignoreAccountPin;
+      } else return false;
+    });
+    return result;
+  }
+
   private claimClaudeMove(account: RuntimeAccount): void {
     account.inflight++;
     account.lastUsed = Date.now();
@@ -644,6 +703,7 @@ export class AccountPool {
     expectedGroup?: string,
     expectedAccount?: string,
     cacheRequest?: ClaudeCacheRequest,
+    model?: string,
   ): Promise<{
     group?: string;
     account: RuntimeAccount | null;
@@ -710,32 +770,36 @@ export class AccountPool {
         state.group = existing?.group ?? groups.get(sessionId);
         if (expectedGroup !== undefined && expectedGroup !== state.group) { state.outcome = 'group_mismatch'; return false; }
         if (existing && existing.provider === 'claude') {
-          if (expectedAccount !== undefined && !this.matchesBoundClaudeAccount(existing.accountId, expectedAccount)) {
+          const enforceAccountPin = expectedAccount !== undefined && !existing.ignoreAccountPin;
+          if (enforceAccountPin && !this.matchesBoundClaudeAccount(existing.accountId, expectedAccount)) {
             state.outcome = 'account_mismatch';
             return false;
           }
           if (state.group !== undefined && !this.hasGroup(state.group)) { state.outcome = 'group_unavailable'; return false; }
           state.binding = existing;
-          if (existing.explicitAccount !== false) return false;
-          if (expectedAccount !== undefined) {
+          const modelChanged = model !== undefined && model !== existing.lastClaudeModel;
+          if (modelChanged) existing.lastClaudeModel = model;
+          const modelUpdate = modelChanged ? undefined : false;
+          if (existing.explicitAccount !== false) return modelUpdate;
+          if (enforceAccountPin) {
             state.binding = bindings[sessionId] = { ...existing, explicitAccount: true };
             return;
           }
-          if (!cacheRequest || !this.claudeRebind.cold) return false;
+          if (!cacheRequest || !this.claudeRebind.cold) return modelUpdate;
           const reason = this.claudeColdReason(existing, cacheRequest);
-          if (!reason) return false;
+          if (!reason) return modelUpdate;
           const bound = this.accounts.find((a) => a.id === existing.accountId && !a.retired);
-          if (!bound || !bound.enabled || bound.error || bound.credentialId !== existing.credentialId || bound.credential.accountId !== existing.actualAccountId) return false;
-          if (existing.group !== undefined && !this.groups[existing.group]?.includes(bound.id)) return false;
+          if (!bound || !bound.enabled || bound.error || bound.credentialId !== existing.credentialId || bound.credential.accountId !== existing.actualAccountId) return modelUpdate;
+          if (existing.group !== undefined && !this.groups[existing.group]?.includes(bound.id)) return modelUpdate;
           const now = Date.now();
-          if ((bound.cooldownUntil ?? 0) > now || this.atConcurrencyCap(bound) || this.claudeQuotaSpent(bound, now) || (wantsFable && !this.servesFable(bound))) return false;
+          if ((bound.cooldownUntil ?? 0) > now || this.atConcurrencyCap(bound) || this.claudeQuotaSpent(bound, now) || (wantsFable && !this.servesFable(bound))) return modelUpdate;
           const target = this.pickClaudeMove(existing, wantsFable, route, new Set([bound.id]));
-          if (!target) return false;
+          if (!target) return modelUpdate;
           // Apply the margin to the shared windows the move is intended to
           // balance. Fable eligibility is already part of candidate selection.
           const load = this.claudeSharedUsage(bound, now);
           const nextLoad = this.claudeSharedUsage(target, now);
-          if (load === null || nextLoad === null || nextLoad >= load || (load < 0.8 && Math.floor(load * 10) <= Math.floor(nextLoad * 10))) return false;
+          if (load === null || nextLoad === null || nextLoad >= load || (load < 0.8 && Math.floor(load * 10) <= Math.floor(nextLoad * 10))) return modelUpdate;
           state.binding = bindings[sessionId] = this.moveClaudeBinding(existing, { accountId: target.id, credentialId: target.credentialId, actualAccountId: target.credential.accountId }, reason);
           state.reserved = target;
           state.move = reason;
@@ -787,6 +851,7 @@ export class AccountPool {
           actualAccountId,
           boundAt: Date.now(),
           explicitAccount: expectedAccount !== undefined,
+          ...(model === undefined ? {} : { lastClaudeModel: model }),
         };
         state.binding = bindings[sessionId] = binding;
       });
@@ -831,6 +896,9 @@ export class AccountPool {
 
     if (state.group !== undefined && !this.groups[state.group]?.includes(bound.id)) return { account: null, status: 'group_unavailable', group: state.group };
     if (!bound.enabled) return { account: null, status: 'disabled' };
+    if (route?.mode === 'exclusive' && binding.rebinds?.some((move) => move.reason === 'manual') && !this.isMember(route, bound)) {
+      return { account: bound, status: 'pinned_route_excluded', group: state.group };
+    }
 
     const now = Date.now();
     if (bound.cooldownUntil !== null && bound.cooldownUntil > now) {
