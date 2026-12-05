@@ -5,8 +5,8 @@
 import { AccountPool, type Ranked as RankedAccount } from './account-pool.js';
 import { cellWidth, fit, gaugeWidth, identityNameColumn, layoutRows, placeInSlots, SLOTS, usageLayout, type GridRow } from './columns.js';
 import { hostText, type HostSample } from './host-metrics.js';
-import { EXTERNAL_PROVIDERS, type ExternalProvider, type ExternalUsage, type ExternalWindow } from './external-usage.js';
-import { comparePacing, formatDeviation, pacingDeviation, parseBalance, type Balance } from './pacing.js';
+import { EXTERNAL_PROVIDERS, externalDeviation, type ExternalProvider, type ExternalUsage, type ExternalWindow } from './external-usage.js';
+import { comparePacing, formatPace, pacingDeviation, parseBalance, type Balance } from './pacing.js';
 import { routeEditorFooter, routeEditorLines, type RouteEditor } from './route-editor.js';
 import { groupEditorFooter, groupEditorLines, type GroupEditor } from './group-editor.js';
 import { groupStatuses, parseGroups } from './groups.js';
@@ -277,7 +277,9 @@ function externalBox(usage: ExternalUsage, width: number, gauge: number): Array<
     out.push({ identity: '  group', cells: titles, dim: true });
     for (const group of usage.groups) {
       const gauges = placed.get(group)!.map((w) => w && bar(w.usedPercent === null ? null : w.usedPercent / 100, w.resetsAt, gauge));
-      out.push({ identity: `  ${name(group.name)}`, cells: gauges, tail: [age(usage.lastOkAt)] });
+      // The pace sits in the account rows' pace column: a 30-day agent
+      // (OpenCode Go, Command Code) against its month, the others its week.
+      out.push({ identity: `  ${name(group.name)}`, cells: gauges, tail: [age(usage.lastOkAt), color(90, formatPace(externalDeviation(usage.provider, group.windows, Date.now())))] });
     }
     if (problem) out.push(color(90, `  refresh failed — showing cached data (${problem})`));
   } else out.push(color(90, `  ${problem ?? (usage.measuredAt ? 'no usage data' : 'not measured yet')}`));
@@ -482,9 +484,8 @@ export function buildFrame(config: TeamAIConfig, state: PersistedState, view: Fr
         const plan = provider === 'claude' && profile && !healthy(profile) ? color(31, profile.status || 'inactive') : provider === 'claude' ? tier(profile) : codexPlan(profile);
         const head = { lead: `${marks(account)}${cursor}${arrow(account)}`, account: `${shared.has(account.credentialId) ? '↔ ' : ''}${account.label}`, plan, state: enabled, order: rank };
         // Weekly progress against the straight line: -30%p is behind (goes
-        // first), +12%p ahead. Blank without a weekly window that resets later.
-        const pace = formatDeviation(pacingDeviation(saved?.windows || {}, false, Date.now()));
-        const paceText = pace ? color(90, pace) : '';
+        // first), +12%p ahead. n/a without a weekly window that resets later.
+        const paceText = color(90, formatPace(pacingDeviation(saved?.windows || {}, false, Date.now())));
         if (provider === 'claude') {
           const session = saved?.windows?.['5h']; const weekly = saved?.windows?.['7d']; const fable = saved?.windows?.['7d_oi'] || Object.entries(saved?.windows || {}).find(([name]) => name.startsWith('7d_'))?.[1];
           const gauges = [bar(session?.usage, session?.resetsAt, barWidth), bar(weekly?.usage, weekly?.resetsAt, barWidth), bar(fable?.usage, fable?.resetsAt, barWidth)];

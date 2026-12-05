@@ -2,10 +2,10 @@
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ┌─ Claude accounts (4) ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
    account                  plan       state    order 5h session         7d                 7d Fable
-   charlie                  OAuth      active   auto         100%               100%                -          unmeasured
->  bravo                    OAuth      active   auto         50%                50%                 -          unmeasured
- ► alpha                    OAuth      active   auto         25%                25%                 -          unmeasured
-   미지정                   OAuth      active   auto         10%                10%                 -          unmeasured
+   charlie                  OAuth      active   auto         100%               100%                -          unmeasured n/a
+>  bravo                    OAuth      active   auto         50%                50%                 -          unmeasured n/a
+ ► alpha                    OAuth      active   auto         25%                25%                 -          unmeasured n/a
+   미지정                   OAuth      active   auto         10%                10%                 -          unmeasured n/a
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌─ Codex accounts (1) ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
    account                  plan       state    order

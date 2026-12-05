@@ -95,7 +95,7 @@ teamai import codex
 
 ```bash
 teamai status                             # server state + accounts; use this to check health
-teamai accounts [claude|codex]            # accounts only
+teamai accounts [claude|codex]            # accounts + pace (%p vs window elapsed, n/a if unknown); unfiltered adds other agents
 teamai start                              # start relay + open dashboard (needs a TTY)
 teamai stop
 teamai restart
@@ -202,6 +202,7 @@ before speculating; a port conflict is the common cause.
 | `src/proxy.ts` | Request relaying and retry-on-another-account |
 | `src/codex-capacity.ts` | Codex capacity detection, bounded SSE gate and reloadable settings |
 | `src/providers.ts` | Claude/Codex specifics: headers, quota parsing, refresh |
+| `src/accounts-report.ts` | The lines `teamai accounts` prints: relayed accounts and, unfiltered, the other agents' usage groups, each with its pace |
 | `src/frame.ts` | The dashboard as text: display order, gauges, the frame builder both the TUI and capture draw through, and the narrow (< 80 columns) summary layout |
 | `src/columns.ts` | Terminal cell widths (wide/zero-width characters), `fit`, and the usage grid every dashboard panel shares (identity, three gauges, tail) |
 | `src/tui.ts` | Interactive loop and key handling |

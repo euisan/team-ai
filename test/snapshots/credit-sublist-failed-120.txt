@@ -1,2 +1,2 @@
->  c1@example.com           OAuth      active   auto        20%              10%               -         unmeasured
+>  c1@example.com           OAuth      active   auto        20%              10%               -         unmeasured n/a
        Failed to load credits: connection refused

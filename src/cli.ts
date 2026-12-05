@@ -5,6 +5,7 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
+import { accountLines } from './accounts-report.js';
 import { importAuth, loginClaude, loginCodex } from './auth.js';
 import { captureDashboard } from './capture.js';
 import { describeApply, reloadServerConfig } from './config-apply.js';
@@ -86,7 +87,7 @@ async function selectProvider(promptLabel: string): Promise<ProviderId> {
 
 async function accounts(filter?: ProviderId): Promise<void> {
   const config = await loadConfig(); const state = await loadState();
-  for (const a of config.accounts.filter((x) => !filter || x.provider === filter)) { const s = state.accounts[a.credentialId]; const usage = s?.usage == null ? 'unknown' : `${Math.round(s.usage * 100)}%`; console.log(`${a.provider.padEnd(7)} ${a.enabled ? 'on ' : 'off'} ${usage.padStart(7)} ${a.priority === null ? 'auto' : `#${a.priority}`} ${a.label}`); }
+  for (const line of accountLines(config, state, filter, Date.now())) console.log(line);
 }
 async function toggle(enabled: boolean): Promise<void> { const id = provider(args[0]); const name = args.slice(1).join(' '); let label = ''; await updateConfig((config) => { const account = config.accounts.find((a) => a.provider === id && (a.id === name || a.label === name)); if (!account) throw new Error('Account not found'); account.enabled = enabled; label = account.label; }); console.log(`${enabled ? 'Enabled' : 'Disabled'} ${label}`); await reportReload(); }
 async function priority(): Promise<void> { const id = provider(args[0]); const rankRaw = args.at(-1); const name = args.slice(1, -1).join(' '); if (!rankRaw || (rankRaw !== 'auto' && (!Number.isInteger(Number(rankRaw)) || Number(rankRaw) < 1))) throw new Error('Priority must be a positive integer or auto'); const rank = rankRaw === 'auto' ? null : Number(rankRaw); let label = ''; await updateConfig((config) => { const account = config.accounts.find((a) => a.provider === id && (a.id === name || a.label === name)); if (!account) throw new Error('Account not found'); account.priority = rank; label = account.label; }); console.log(`Priority ${rank ?? 'auto'}: ${label}`); await reportReload(); }
@@ -312,7 +313,7 @@ Usage:
   teamai login claude --manual         Paste-only Claude login (no callback server)
   teamai login codex --device-auth     Codex device-code login (codex login --device-auth)
   teamai import <claude|codex> [--from PATH]
-  teamai accounts [claude|codex]
+  teamai accounts [claude|codex]   accounts with their pace (+12%p ahead, -30%p behind, n/a unknown); no filter adds the other agents
   teamai start|restart|status|stop
   teamai enable|disable <provider> <account>
   teamai priority <provider> <account> <rank|auto>
