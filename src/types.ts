@@ -75,7 +75,7 @@ export interface TeamAIConfig {
   codexCapacityRetryMs?: number;
   codexCapacityPreambleHoldMs?: number;
   codexCapacityRotation?: boolean;
-  claudeRebind?: { cold?: boolean; onLimit?: boolean };
+  claudeRebind?: { idle?: boolean; compaction?: boolean; onLimit?: boolean; /** Legacy: false turns idle and compaction moves off. */ cold?: boolean };
   groups?: Record<string, string[]>;
   accounts: StoredAccount[];
 }
