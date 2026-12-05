@@ -14,6 +14,7 @@ import { readFile as readFileAsync } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { grokExpiring, grokRefreshable, refreshGrokSignIn, type GrokRefreshDeps } from './grok-refresh.js';
+import { windowDeviation } from './pacing.js';
 import { maskLabel } from './redact.js';
 import type { TeamAIConfig } from './types.js';
 
@@ -107,15 +108,20 @@ export function parseGrokBilling(data: unknown): { groups: ExternalUsage['groups
   return { groups: [{ name: 'Grok', windows }], tier: typeof tier === 'string' && tier ? tier.slice(0, 24) : null };
 }
 
+// Monthly allowance per plan, in credits: developments-bridge's
+// quota.commandcode_plan_monthly_credits (config/model-lanes.json), which its
+// agent-usage-check measured against the Command Code CLI's own usage screen.
+// The credits endpoint reports what is left, not the allowance, so the monthly
+// percentage needs this table; a plan not in it gets no monthly window.
 const COMMAND_CODE_PLANS: Record<string, { name: string; monthlyCredits: number }> = {
-  'individual-go': { name: 'Go', monthlyCredits: 15 },
-  'individual-go-v1': { name: 'Go', monthlyCredits: 15 },
+  'individual-go': { name: 'Go', monthlyCredits: 10 },
+  'individual-go-v1': { name: 'Go', monthlyCredits: 10 },
   'individual-goat': { name: 'GOAT', monthlyCredits: 70 },
-  'individual-pro': { name: 'Pro', monthlyCredits: 20 },
-  'individual-pro-v1': { name: 'Pro', monthlyCredits: 20 },
-  'individual-provider': { name: 'Provider', monthlyCredits: 0 },
-  'individual-max': { name: 'Max', monthlyCredits: 100 },
-  'individual-ultra': { name: 'Ultra', monthlyCredits: 250 },
+  'individual-pro': { name: 'Pro', monthlyCredits: 30 },
+  'individual-pro-v1': { name: 'Pro', monthlyCredits: 80 },
+  'individual-provider': { name: 'Provider', monthlyCredits: 15 },
+  'individual-max': { name: 'Max', monthlyCredits: 150 },
+  'individual-ultra': { name: 'Ultra', monthlyCredits: 300 },
   'teams-pro': { name: 'Teams Pro', monthlyCredits: 40 },
 };
 
@@ -145,16 +151,36 @@ export function parseCommandCodeUsage(creditsData: unknown, subData?: unknown): 
   const planName = planInfo?.name ?? (typeof planId === 'string' && planId ? planId.replace(/^(individual|teams)-/i, '').toUpperCase().slice(0, 24) : null);
 
   const currentPeriodEnd = instant(field(subData, 'data', 'currentPeriodEnd'));
-  const monthlyCreditsRemaining = field(creditsData, 'credits', 'monthlyCredits');
-  if (planInfo && planInfo.monthlyCredits > 0 && typeof monthlyCreditsRemaining === 'number' && Number.isFinite(monthlyCreditsRemaining)) {
-    const pool = planInfo.monthlyCredits;
-    const used = Math.max(0, pool - monthlyCreditsRemaining);
+  // Spent = pool - left, as the CLI's usage screen does: the pool is the plan
+  // allowance (or the monthly balance, if a top-up made it larger) plus the
+  // purchased and free credits, all of which are counted in what is left.
+  const counts = ['monthlyCredits', 'purchasedCredits', 'freeCredits'].map((key) => field(creditsData, 'credits', key));
+  if (planInfo && planInfo.monthlyCredits > 0 && counts.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    const [monthlyLeft, purchased, free] = counts.map((n) => Math.max(0, n as number)) as [number, number, number];
+    const pool = Math.max(planInfo.monthlyCredits, monthlyLeft) + purchased + free;
+    const used = Math.max(0, pool - (monthlyLeft + purchased + free));
     windows.push({ label: '30d', minutes: MINUTES['30d']!, usedPercent: percent(Math.round((used / pool) * 100)), resetsAt: currentPeriodEnd });
   }
 
   if (!windows.length) throw new Error('unexpected response');
   const order = (w: ExternalWindow) => ['5h', 'wk', '30d'].indexOf(w.label) + 1 || 9;
   return { groups: [{ name: 'Command Code', windows: windows.sort((a, b) => order(a) - order(b)) }], plan: planName };
+}
+
+// The window an agent is paced on: OpenCode Go and Command Code spend a 30-day
+// allowance, so their pace is read against that month; Antigravity and Grok
+// against their week. A provider whose paced window is missing has no pace —
+// it is not switched to another window, which would be a different figure.
+const PACED_MINUTES: Record<ExternalProvider, number> = { antigravity: MINUTES.wk!, opencodeGo: MINUTES['30d']!, grok: MINUTES.wk!, commandCode: MINUTES['30d']! };
+
+// Used share minus the share of the window that has passed (fractions; see
+// windowDeviation), or null when the paced window, its usage or its reset is
+// not known. A window sent without a length (Orca's) is told by its name.
+export function externalDeviation(provider: ExternalProvider, windows: ExternalWindow[], now: number): number | null {
+  const minutes = PACED_MINUTES[provider];
+  const name = minutes === MINUTES['30d'] ? /^(30d|monthly)$/i : /^(wk|weekly)$/i;
+  const window = windows.find((w) => w.minutes === minutes || (w.minutes === null && name.test(w.label)));
+  return window ? windowDeviation(window.usedPercent === null ? null : window.usedPercent / 100, window.resetsAt, minutes * 60_000, now) : null;
 }
 
 // What Orca already gathered, for someone who runs it: one command fills all

@@ -44,6 +44,16 @@ export function sessionWindow(windows: Record<string, Window>): Window | undefin
   return windows['5h'] ?? Object.values(windows).find((w) => w.minutes === SESSION_MINUTES);
 }
 
+// How far a window's usage is from its straight line (fractions: 0.5 is half
+// the window passed, or half the budget spent). Negative is behind the line,
+// positive ahead. The share of the window that has passed is read from its
+// reset time: a reset further off than one window means it has not begun, and
+// one at or before `now` — or no usage, or no reset — means unknown (null).
+export function windowDeviation(usage: number | null | undefined, resetsAt: number | null | undefined, windowMs: number, now: number): number | null {
+  if (usage === null || usage === undefined || !resetsAt || resetsAt <= now || !(windowMs > 0)) return null;
+  return usage - Math.max(0, Math.min(1, 1 - (resetsAt - now) / windowMs));
+}
+
 interface Pace { usage: number; resetsAt: number; deviation: number; headroomRate: number | null }
 
 // A weekly window counts only with both a usage and a reset in the future.
@@ -51,8 +61,7 @@ export function pace(windows: Record<string, Window>, wantsFable: boolean, now: 
   const window = weeklyWindow(windows, wantsFable);
   if (!window || window.usage === null || window.usage === undefined || !window.resetsAt || window.resetsAt <= now) return null;
   const remaining = (window.resetsAt - now) / WEEK_MS;
-  const elapsed = Math.max(0, Math.min(1, 1 - remaining));
-  return { usage: window.usage, resetsAt: window.resetsAt, deviation: window.usage - elapsed, headroomRate: remaining > 0 ? (1 - window.usage) / remaining : null };
+  return { usage: window.usage, resetsAt: window.resetsAt, deviation: windowDeviation(window.usage, window.resetsAt, WEEK_MS, now)!, headroomRate: remaining > 0 ? (1 - window.usage) / remaining : null };
 }
 
 // Negative: behind the line, positive: ahead of it. Null without a valid window.
@@ -90,4 +99,10 @@ export function formatDeviation(deviation: number | null): string {
   if (deviation === null) return '';
   const points = Math.round(deviation * 100);
   return `${points > 0 ? '+' : points < 0 ? '-' : ''}${Math.abs(points)}%p`;
+}
+
+// The same figure for a column that must always say something: "n/a" where
+// there is no window to measure it against.
+export function formatPace(deviation: number | null): string {
+  return deviation === null ? 'n/a' : formatDeviation(deviation);
 }

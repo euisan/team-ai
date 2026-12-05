@@ -326,3 +326,22 @@ test('ExternalUsageMonitor default wiring reads commandCode via collectCommandCo
     http.close();
   }
 });
+
+// The monthly pool is read the way developments-bridge's agent-usage-check does
+// (its allowances in config/model-lanes.json, measured against the CLI's usage
+// screen): the pace is only as right as this figure.
+test('parseCommandCodeUsage: plan allowances, and purchased/free credits join the monthly pool', () => {
+  const credits = (monthly: number, purchased = 0, free = 0) => ({ ...CMD_CREDITS_FIXTURE, credits: { ...CMD_CREDITS_FIXTURE.credits, monthlyCredits: monthly, purchasedCredits: purchased, freeCredits: free } });
+  const sub = (planId: string) => ({ success: true, data: { planId, currentPeriodEnd: '2026-12-01T09:15:36.000Z' } });
+  const monthly = (c: unknown, planId: string) => parseCommandCodeUsage(c, sub(planId)).groups[0]!.windows.find((w) => w.label === '30d')?.usedPercent;
+  assert.equal(monthly(credits(15), 'individual-pro'), 50);   // allowance 30
+  assert.equal(monthly(credits(5), 'individual-go'), 50);     // allowance 10
+  assert.equal(monthly(credits(75), 'individual-max'), 50);   // allowance 150
+  assert.equal(monthly(credits(150), 'individual-ultra'), 50); // allowance 300
+  // 10 of 70 left, 20 purchased: pool 90, 30 left, 67% spent.
+  assert.equal(monthly(credits(10, 20), 'individual-goat'), 67);
+  // Left above the allowance (a top-up into the monthly balance) never goes negative.
+  assert.equal(monthly(credits(80), 'individual-goat'), 0);
+  // An unknown plan has no allowance to measure against: no monthly window.
+  assert.equal(monthly(credits(10), 'individual-mystery'), undefined);
+});
