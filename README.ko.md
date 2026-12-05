@@ -4,7 +4,7 @@
 
 > **번역 지연 안내:** 이 번역은 영어 README 의 최근 변경(Activity 진행 중 표시 이후 추가된 기능과 설정 키)을 아직 반영하지 않았습니다. 동작과 설정은 [영어 README](README.md) 를 기준으로 하세요.
 
-> **추가 번역 지연:** Codex 업스트림 용량 재시도와 `codexCapacity*` 설정, Claude 세션 재바인딩 상세 설정(`claudeRebind`)과 `teamai rebind`·`teamai sessions` 명령은 아직 번역하지 않았습니다. 자동 재바인딩에 새 세션의 계정 선택을 적용하는 변경과 수동 계정 이동(`teamai rebind claude … --to`)은 [영어 설명](README.md#claude-session-pinning-and-resumption)을 확인하세요.
+> **추가 번역 지연:** Codex 업스트림 용량 재시도와 `codexCapacity*` 설정, Claude 세션 재바인딩 상세 설정(`claudeRebind`; 유휴 이동은 이제 `claudeRebind.idle`(기본 `false`)로 압축 이동(`claudeRebind.compaction`, 기본 `true`)과 따로 설정하며 옛 `cold: false`는 둘 다 끕니다)과 `teamai rebind`·`teamai sessions` 명령은 아직 번역하지 않았습니다. 자동 재바인딩에 새 세션의 계정 선택을 적용하는 변경과 수동 계정 이동(`teamai rebind claude … --to`)은 [영어 설명](README.md#claude-session-pinning-and-resumption)을 확인하세요.
 
 TeamAI는 **Claude Code**와 공식 **Codex CLI**를 위한 로컬 다중 계정 릴레이입니다. 제공자별로 별도의 계정 풀을 유지합니다. Codex CLI는 선택된 구독 계정을 쓸 수 없거나 할당량이 소진되면 다른 계정으로 요청을 재시도합니다. Claude Code는 각 세션의 현재 계정을 `sessions.json`에 기록합니다. 캐시가 만료되거나 공통 할당량이 소진되면 자동 선택된 세션은 이동할 수 있습니다.
 

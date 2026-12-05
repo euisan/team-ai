@@ -59,7 +59,7 @@ async function createClaudeRig(options: FakeUpstreamOptions = {}, poolOptions: {
   const state: PersistedState = { version: 1, accounts: {} };
 
   const pool = new AccountPool(provider, [storedA, storedB], creds, state, 0.98, poolOptions.maxConcurrent ?? 16);
-  if (!poolOptions.rebind) pool.claudeRebind = { cold: false, onLimit: false };
+  if (!poolOptions.rebind) pool.claudeRebind = { idle: false, compaction: false, onLimit: false };
   const events: string[] = [];
   const proxy = createProxy(pool, 'test-secret', (e) => { if (e) events.push(e); });
   await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
@@ -155,11 +155,99 @@ function quotaReply(res: ServerResponse, message: string, headers: Record<string
   return true;
 }
 
-test('both Claude rebind settings default on and validate independently', () => {
-  assert.deepEqual(claudeRebindSettings({}), { cold: true, onLimit: true });
-  assert.deepEqual(claudeRebindSettings({ claudeRebind: { cold: false } }), { cold: false, onLimit: true });
-  assert.deepEqual(claudeRebindSettings({ claudeRebind: { onLimit: false } }), { cold: true, onLimit: false });
+// Idle moves are opt-in; the tests that exercise them turn the setting on.
+async function idleRig(t: TestContext, options: FakeUpstreamOptions = {}, group?: string) {
+  const r = await rebindRig(t, options, group);
+  r.pool.claudeRebind = claudeRebindSettings({ claudeRebind: { idle: true } });
+  return r;
+}
+
+test('Claude rebind settings: idle defaults off, compaction and onLimit default on, each validates independently', () => {
+  assert.deepEqual(claudeRebindSettings({}), { idle: false, compaction: true, onLimit: true });
+  assert.deepEqual(claudeRebindSettings({ claudeRebind: { idle: true } }), { idle: true, compaction: true, onLimit: true });
+  assert.deepEqual(claudeRebindSettings({ claudeRebind: { compaction: false } }), { idle: false, compaction: false, onLimit: true });
+  assert.deepEqual(claudeRebindSettings({ claudeRebind: { onLimit: false } }), { idle: false, compaction: true, onLimit: false });
+  assert.throws(() => claudeRebindSettings(JSON.parse('{"claudeRebind":{"idle":1}}')), /claudeRebind.idle/);
+  assert.throws(() => claudeRebindSettings(JSON.parse('{"claudeRebind":{"compaction":"yes"}}')), /claudeRebind.compaction/);
   assert.throws(() => claudeRebindSettings(JSON.parse('{"claudeRebind":{"cold":1}}')), /claudeRebind.cold/);
+});
+
+test('legacy claudeRebind.cold: false turns off idle and compaction, true no longer enables idle', () => {
+  assert.deepEqual(claudeRebindSettings({ claudeRebind: { cold: false } }), { idle: false, compaction: false, onLimit: true });
+  assert.deepEqual(claudeRebindSettings({ claudeRebind: { cold: false, idle: true, compaction: true } }), { idle: false, compaction: false, onLimit: true });
+  assert.deepEqual(claudeRebindSettings({ claudeRebind: { cold: true } }), { idle: false, compaction: true, onLimit: true });
+  assert.deepEqual(claudeRebindSettings({ claudeRebind: { cold: true, idle: true } }), { idle: true, compaction: true, onLimit: true });
+  assert.deepEqual(claudeRebindSettings({ claudeRebind: { idle: false, compaction: false, onLimit: false } }), { idle: false, compaction: false, onLimit: false });
+});
+
+test('with idle off (the default) a cold cache does not move the session, however long the gap', async (t) => {
+  const r = await rebindRig(t);
+  await r.ok();
+  r.a.usage = 0.9;
+  r.advance(6 * 60_000 + 1);
+  await r.ok();
+  r.advance(24 * 60 * 60_000);
+  await r.ok();
+  assert.equal(r.hitsA.length, 3);
+  assert.equal(r.hitsB.length, 0);
+  const binding = await r.binding();
+  assert.equal(binding.accountId, 'a');
+  assert.equal(binding.rebinds, undefined);
+});
+
+test('with idle off, compaction still moves the session to the first-binding choice', async (t) => {
+  const r = await rebindRig(t);
+  r.pool.claudeRebind = claudeRebindSettings({ claudeRebind: { idle: false, compaction: true } });
+  await r.ok();
+  r.a.usage = 0.86;
+  await r.ok(compactedMessages);
+  await r.ok(compactMessages);
+  r.advance(6 * 60_000 + 1);
+  await r.ok(compactedMessages);
+  assert.equal(r.hitsB.length, 1);
+  assert.equal((await r.binding()).rebinds?.[0]?.reason, 'compaction');
+});
+
+test('with compaction off and idle on, compaction does not move but an idle gap does', async (t) => {
+  const r = await rebindRig(t);
+  r.pool.claudeRebind = claudeRebindSettings({ claudeRebind: { idle: true, compaction: false } });
+  await r.ok();
+  r.a.usage = 0.86;
+  await r.ok(compactedMessages);
+  await r.ok(compactMessages);
+  await r.ok(compactedMessages);
+  assert.equal(r.hitsB.length, 0);
+  r.advance(6 * 60_000 + 1);
+  await r.ok(compactedMessages);
+  assert.equal(r.hitsB.length, 1);
+  assert.equal((await r.binding()).rebinds?.[0]?.reason, 'idle');
+});
+
+test('legacy cold: false blocks idle and compaction moves, even with idle: true', async (t) => {
+  const r = await rebindRig(t);
+  r.pool.claudeRebind = claudeRebindSettings({ claudeRebind: { cold: false, idle: true } });
+  await r.ok();
+  r.a.usage = 0.86;
+  await r.ok(compactedMessages);
+  await r.ok(compactMessages);
+  await r.ok(compactedMessages);
+  r.advance(6 * 60_000 + 1);
+  await r.ok(compactedMessages);
+  assert.equal(r.hitsB.length, 0);
+  assert.equal((await r.binding()).rebinds, undefined);
+});
+
+test('onLimit still moves a session when idle and compaction are both off', async (t) => {
+  const r = await rebindRig(t);
+  r.pool.claudeRebind = claudeRebindSettings({ claudeRebind: { cold: false } });
+  r.a.priority = 0;
+  await r.ok();
+  r.a.windows['5h'] = { usage: 1, resetsAt: Date.now() + 60_000 };
+  await r.ok();
+  assert.equal(r.hitsB.length, 1);
+  const binding = await r.binding();
+  assert.equal(binding.accountId, 'b');
+  assert.equal(binding.rebinds?.[0]?.reason, 'quota');
 });
 
 test('compaction stays on A; concurrent requests after compaction switch to B once', async (t) => {
@@ -183,7 +271,7 @@ test('compaction stays on A; concurrent requests after compaction switch to B on
 });
 
 test('warm turns preserve affinity; idle over six minutes can move within the same usage band', async (t) => {
-  const r = await rebindRig(t);
+  const r = await idleRig(t);
   await r.ok();
   r.a.usage = 0.24;
   r.advance(6 * 60_000);
@@ -196,7 +284,7 @@ test('warm turns preserve affinity; idle over six minutes can move within the sa
 });
 
 test('idle reevaluation keeps priority #0 ahead of a less-used auto account', async (t) => {
-  const r = await rebindRig(t);
+  const r = await idleRig(t);
   r.a.priority = 0;
   await r.ok();
   assert.equal((await r.binding()).accountId, 'a');
@@ -209,7 +297,7 @@ test('idle reevaluation keeps priority #0 ahead of a less-used auto account', as
 });
 
 test('idle reevaluation moves an auto session to the higher-usage priority #0 account', async (t) => {
-  const r = await rebindRig(t);
+  const r = await idleRig(t);
   r.b.priority = 0;
   r.b.usage = 1;
   await r.ok();
@@ -225,7 +313,7 @@ test('idle reevaluation moves an auto session to the higher-usage priority #0 ac
 test('a first binding and idle reevaluation select the same eligible Fable account', async (t) => {
   const group = 'work';
   const fable = 'claude-fable-5-1';
-  const r = await rebindRig(t, {}, group);
+  const r = await idleRig(t, {}, group);
   r.pool.setGroups({ [group]: ['a', 'b'] });
   r.pool.setRoutes(parseRoutes([{ name: 'fable', match: [fable], accounts: ['a'], mode: 'prefer' }], 'claude'));
   r.a.priority = 0;
@@ -248,7 +336,7 @@ test('a first binding and idle reevaluation select the same eligible Fable accou
 });
 
 test('a one-hour cache marker extends the idle threshold', async (t) => {
-  const r = await rebindRig(t);
+  const r = await idleRig(t);
   await r.ok(originalMessages, {}, { system: [{ type: 'text', text: 'system', cache_control: { type: 'ephemeral', ttl: '1h' } }] });
   r.a.usage = 0.9;
   r.advance(60 * 60_000);

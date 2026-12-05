@@ -446,8 +446,8 @@ export class AccountPool {
   private claudeColdReason(binding: StoredSessionBinding, request: ClaudeCacheRequest): 'idle' | 'compaction' | undefined {
     const cache = this.claudeCache.get(binding.sessionId);
     if (!cache || !sameClaudeBinding(cache.binding, binding) || cache.active || request.compact) return;
-    if (hasCompacted(cache, request)) return 'compaction';
-    if (this.now() > cache.warmUntil) return 'idle';
+    if (hasCompacted(cache, request)) return this.claudeRebind.compaction ? 'compaction' : undefined;
+    if (this.claudeRebind.idle && this.now() > cache.warmUntil) return 'idle';
   }
 
   private claudeQuotaSpent(account: RuntimeAccount, now: number): boolean {
@@ -774,7 +774,7 @@ export class AccountPool {
             state.binding = bindings[sessionId] = { ...existing, explicitAccount: true };
             return;
           }
-          if (!cacheRequest || !this.claudeRebind.cold) return modelUpdate;
+          if (!cacheRequest || !(this.claudeRebind.idle || this.claudeRebind.compaction)) return modelUpdate;
           const reason = this.claudeColdReason(existing, cacheRequest);
           if (!reason) return modelUpdate;
           const bound = this.accounts.find((a) => a.id === existing.accountId && !a.retired);

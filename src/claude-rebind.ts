@@ -1,17 +1,21 @@
 import { createHash } from 'node:crypto';
 import type { TeamAIConfig } from './types.js';
 
-export interface ClaudeRebindSettings { cold: boolean; onLimit: boolean }
+export interface ClaudeRebindSettings { idle: boolean; compaction: boolean; onLimit: boolean }
 
+// `cold` is the pre-split switch for both cache-cold moves. `cold: false` still
+// turns idle and compaction moves off together; `cold: true` is not an opt-in
+// to idle moves, which have their own `idle` flag (default off).
 export function claudeRebindSettings(config: Pick<TeamAIConfig, 'claudeRebind'>): ClaudeRebindSettings {
   const value = config.claudeRebind;
   if (value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value))) {
     throw new Error('claudeRebind must be an object');
   }
-  for (const key of ['cold', 'onLimit'] as const) {
+  for (const key of ['cold', 'idle', 'compaction', 'onLimit'] as const) {
     if (value?.[key] !== undefined && typeof value[key] !== 'boolean') throw new Error(`claudeRebind.${key} must be true or false`);
   }
-  return { cold: value?.cold ?? true, onLimit: value?.onLimit ?? true };
+  const cold = value?.cold !== false;
+  return { idle: cold && (value?.idle ?? false), compaction: cold && (value?.compaction ?? true), onLimit: value?.onLimit ?? true };
 }
 
 // Some subscription rejections carry only a message. Generic rate limits can
