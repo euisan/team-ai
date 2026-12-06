@@ -54,6 +54,21 @@ npm run build        # mandatory — dist/ is gitignored, nothing runs without i
 npm link
 ```
 
+### Run the relay under systemd (Linux, optional)
+
+```bash
+./scripts/install-systemd.sh            # write ~/.config/systemd/user/teamai.service, enable it
+./scripts/install-systemd.sh --dry-run  # print the unit, write nothing
+./scripts/install-systemd.sh --uninstall
+```
+
+The unit runs `teamai server`, the foreground entry point; `teamai start` opens
+the dashboard and exits, so it is not a unit command. Verify with
+`systemctl --user is-enabled teamai && systemctl --user is-active teamai &&
+teamai status`. If a relay started by hand is still listening, the unit fails
+with `EADDRINUSE`; run `teamai stop` first. This is a user unit only — no
+`sudo`, no `/etc/systemd`.
+
 ### Verify the install
 
 ```bash

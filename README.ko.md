@@ -134,6 +134,29 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.teamai.proxy.plist
 
 Node 경로는 `command -v node`로 확인한 실제 경로를 넣으세요. LaunchAgent는 셸의 PATH를 물려받지 않습니다.
 
+### 릴레이를 systemd 사용자 서비스로 실행하기 (Linux)
+
+`scripts/install-systemd.sh`는 `~/.config/systemd/user/teamai.service`에 사용자 유닛을 쓰고, 매니저를 다시 읽은 뒤 enable 합니다.
+
+```bash
+./scripts/install-systemd.sh            # 유닛 작성 후 enable
+./scripts/install-systemd.sh --dry-run  # 유닛만 출력, 파일은 쓰지 않음
+./scripts/install-systemd.sh --uninstall
+```
+
+유닛은 `teamai start`가 아니라 포그라운드 진입점인 `teamai server`를 실행합니다. `teamai start`는 대시보드를 열고 종료하므로 유닛에 쓰면 곧바로 멈춘 것처럼 보입니다. `Type=simple`로 그 프로세스를 추적하고, `Restart=on-failure`와 `RestartSec=1`이 1초 안팎으로 다시 띄우며, `WantedBy=default.target`이 로그인 때 시작합니다. 사용자 유닛은 셸의 PATH를 물려받지 않으므로 설치 시점에 `node`와 빌드된 `dist/src/cli.js`를 절대 경로로 굳혀 넣고, 릴레이가 워밍업·조회에 쓰는 클라이언트(`codex`, `agy`, `orca`, `command-code`)가 있는 `~/.local/bin`을 포함한 `PATH`도 지정합니다.
+
+손으로 띄운 릴레이가 있으면 포트가 잡혀 있으므로 먼저 멈추세요.
+
+```bash
+teamai stop
+systemctl --user start teamai
+systemctl --user status teamai
+loginctl enable-linger "$USER"   # 선택: 로그인하지 않아도 실행
+```
+
+`teamai status`는 유닛의 프로세스도 다른 릴레이와 똑같이 보고합니다. 대시보드는 아무 터미널에서나 띄우는 평범한 `tai`이며, 상태 파일을 읽을 뿐이므로 닫아도 서비스는 계속 돕니다.
+
 ## 계정
 
 **다른 기기에서 로그인하기.** `teamai login claude`는 브라우저를 열고 `localhost` 콜백을 기다리는 동시에 터미널 붙여넣기도 받습니다. 브라우저가 TeamAI와 다른 기기에 있으면 승인 뒤 열리지 않는 `localhost` 페이지에서 멈추는데, 그 주소창의 URL(또는 그 안의 코드만)을 복사해 붙여넣으면 됩니다. 먼저 도착한 쪽으로 로그인이 끝나고 다른 쪽은 정리됩니다. 붙여넣은 URL이나 `code#state`의 `state`가 이번 로그인의 것이 아니면 거부하고 다시 받으며, 콜백 포트로 온 엉뚱한 요청은 로그인을 끝내지 않고 `400`으로만 답합니다. `teamai login claude --manual`은 콜백 서버를 아예 띄우지 않습니다. 출력된 URL을 아무 기기에서나 열어 승인한 뒤 페이지에 나온 코드를 붙여넣으세요. 대시보드에서 시작한 로그인(`a` → `1`)은 대시보드 키 입력을 지키기 위해 브라우저 콜백만 기다리며, stdin이 터미널이 아닐 때도 붙여넣기는 받지 않습니다.

@@ -132,6 +132,29 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.teamai.proxy.plist
 
 Node 路径请用 `command -v node` 查到的真实路径填写；LaunchAgent 不会继承你 shell 的 PATH。
 
+### 以 systemd 用户服务运行中继（Linux）
+
+`scripts/install-systemd.sh` 会把用户单元写到 `~/.config/systemd/user/teamai.service`，重新加载管理器并启用它。
+
+```bash
+./scripts/install-systemd.sh            # 写入单元并启用
+./scripts/install-systemd.sh --dry-run  # 只打印单元，不写文件
+./scripts/install-systemd.sh --uninstall
+```
+
+单元运行的是前台入口 `teamai server`，而不是 `teamai start`——后者打开仪表盘后就退出，写进单元会立刻显得已停止。`Type=simple` 让 systemd 跟踪该进程，`Restart=on-failure` 和 `RestartSec=1` 让它在约一秒内重新拉起，`WantedBy=default.target` 让它在登录时启动。用户单元不继承 shell 的 PATH，因此安装时会把 `node` 和构建出的 `dist/src/cli.js` 解析成绝对路径，并设置包含 `~/.local/bin` 的 `PATH`——中继预热和探测用的客户端（`codex`、`agy`、`orca`、`command-code`）都在那里。
+
+如果手动启动过中继，端口会被占用，请先停掉：
+
+```bash
+teamai stop
+systemctl --user start teamai
+systemctl --user status teamai
+loginctl enable-linger "$USER"   # 可选：未登录时也保持运行
+```
+
+`teamai status` 会像看待其他中继一样报告单元里的进程。仪表盘就是在任意终端里运行的普通 `tai`：它只读取状态文件，关掉它不会停止服务。
+
 ## 账号
 
 **在另一台机器上登录。** `teamai login claude` 会打开浏览器并等待 `localhost` 回调，同时也接受终端中的粘贴。若浏览器与 TeamAI 不在同一台设备上，授权后会停在一个打不开的 `localhost` 页面：复制地址栏中的 URL（或其中的授权码）粘贴进来即可。先到的一方完成登录，另一方随即被清理；粘贴的 URL 或 `code#state` 中的 `state` 若不属于本次登录，会被拒绝并要求重新粘贴，发到回调端口的无关请求只会得到 `400`，不会结束登录。`teamai login claude --manual` 完全不启动回调服务器：在任意设备上打开输出的 URL 并授权，然后粘贴页面显示的授权码。从仪表盘发起的登录（`a` → `1`）只等待浏览器回调，以免干扰仪表盘的按键；stdin 不是终端时同样不接受粘贴。

@@ -171,6 +171,40 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.teamai.proxy.plist
 Use `command -v node` for the real Node path; a LaunchAgent does not inherit
 your shell's PATH.
 
+### Running the relay as a systemd user service (Linux)
+
+`scripts/install-systemd.sh` writes a user unit at
+`~/.config/systemd/user/teamai.service`, reloads the manager, and enables it:
+
+```bash
+./scripts/install-systemd.sh            # write the unit and enable it
+./scripts/install-systemd.sh --dry-run  # print the unit, write nothing
+./scripts/install-systemd.sh --uninstall
+```
+
+The unit runs `teamai server` — the foreground entry point — rather than
+`teamai start`, which opens the dashboard and exits. It is `Type=simple`, so
+systemd follows that process; `Restart=on-failure` with `RestartSec=1` brings
+it back within about a second, and `WantedBy=default.target` starts it at
+login. The installer resolves `node` and the built `dist/src/cli.js` to
+absolute paths at install time, because a user unit inherits no shell PATH;
+it also sets a `PATH` that includes `~/.local/bin`, where the client binaries
+the relay warms and probes (`codex`, `agy`, `orca`, `command-code`) live.
+
+Stop any relay you started by hand before starting the unit, or the port is
+still taken:
+
+```bash
+teamai stop
+systemctl --user start teamai
+systemctl --user status teamai
+loginctl enable-linger "$USER"   # optional: run without being logged in
+```
+
+`teamai status` reports the unit's process the same way as any other relay.
+The dashboard is a normal `tai` in any terminal: it reads the state file, so
+closing it never stops the service.
+
 ## Accounts
 
 **Logging in on another machine.** `teamai login claude` opens the browser and waits for its callback on `localhost`, and at the same time reads a paste from the terminal. When the browser runs on a different device than TeamAI, the approval ends on a `localhost` page that cannot load there: copy that address-bar URL (or just the code in it) and paste it. Whichever arrives first finishes the login and the other is shut down; a pasted URL or `code#state` whose `state` is not this login's is refused and asked for again, and a stray request to the callback port is answered `400` without ending the login. `teamai login claude --manual` starts no callback server at all: open the printed URL on any device, approve, and paste the code the page shows. A login started from the dashboard (`a` → `1`) waits for the browser callback only, so the dashboard keeps its keys; the terminal paste is also skipped when stdin is not a terminal.
