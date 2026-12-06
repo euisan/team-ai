@@ -132,6 +132,29 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.teamai.proxy.plist
 
 Node の実際のパスは `command -v node` で確認したものを使ってください。LaunchAgent はシェルの PATH を引き継ぎません。
 
+### リレーを systemd ユーザーサービスとして動かす（Linux）
+
+`scripts/install-systemd.sh` は `~/.config/systemd/user/teamai.service` にユニットを書き、マネージャーを再読み込みして enable します。
+
+```bash
+./scripts/install-systemd.sh            # ユニットを書いて enable
+./scripts/install-systemd.sh --dry-run  # ユニットを表示するだけ、書き込みなし
+./scripts/install-systemd.sh --uninstall
+```
+
+ユニットは `teamai start` ではなく、フォアグラウンドの入り口である `teamai server` を実行します。`teamai start` はダッシュボードを開いて終了するため、ユニットに書くとすぐ止まったように見えます。`Type=simple` でそのプロセスを追跡し、`Restart=on-failure` と `RestartSec=1` が 1 秒ほどで再起動し、`WantedBy=default.target` がログイン時に開始します。ユーザーユニットはシェルの PATH を引き継がないので、インストール時に `node` とビルド済みの `dist/src/cli.js` を絶対パスに解決し、リレーがウォームアップや照会に使うクライアント（`codex`、`agy`、`orca`、`command-code`）のある `~/.local/bin` を含む `PATH` も設定します。
+
+手動で起動したリレーがあるとポートが埋まっているので、先に止めてください。
+
+```bash
+teamai stop
+systemctl --user start teamai
+systemctl --user status teamai
+loginctl enable-linger "$USER"   # 任意: ログインしていなくても実行
+```
+
+`teamai status` はユニットのプロセスも他のリレーと同じように報告します。ダッシュボードはどのターミナルでも開ける普通の `tai` で、状態ファイルを読むだけなので閉じてもサービスは止まりません。
+
 ## アカウント
 
 **別のマシンからのログイン。** `teamai login claude` はブラウザを開いて `localhost` へのコールバックを待つと同時に、ターミナルへの貼り付けも受け付けます。ブラウザが TeamAI と別のデバイスにある場合、承認後に読み込めない `localhost` ページで止まるので、そのアドレスバーの URL（またはその中のコードだけ）をコピーして貼り付けてください。先に届いた方でログインが完了し、もう一方は片付けられます。貼り付けた URL や `code#state` の `state` がこのログインのものでなければ拒否して再入力を求め、コールバックポートへの無関係なリクエストはログインを終わらせずに `400` を返すだけです。`teamai login claude --manual` はコールバックサーバーを一切起動しません。表示された URL を任意のデバイスで開いて承認し、ページに表示されたコードを貼り付けてください。ダッシュボードから始めたログイン（`a` → `1`）は、ダッシュボードのキー入力を守るためブラウザのコールバックだけを待ちます。stdin がターミナルでない場合も貼り付けは受け付けません。

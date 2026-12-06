@@ -155,6 +155,41 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.teamai.proxy.plist
 Usa `command -v node` para obtener la ruta real de Node; un LaunchAgent no
 hereda el PATH de tu shell.
 
+### Ejecutar el relé como servicio de usuario de systemd (Linux)
+
+`scripts/install-systemd.sh` escribe una unidad de usuario en
+`~/.config/systemd/user/teamai.service`, recarga el gestor y la habilita:
+
+```bash
+./scripts/install-systemd.sh            # escribe la unidad y la habilita
+./scripts/install-systemd.sh --dry-run  # imprime la unidad, no escribe nada
+./scripts/install-systemd.sh --uninstall
+```
+
+La unidad ejecuta `teamai server` —la entrada en primer plano— y no
+`teamai start`, que abre el panel y termina. Es `Type=simple`, así que systemd
+sigue ese proceso; `Restart=on-failure` con `RestartSec=1` lo levanta de nuevo
+en torno a un segundo, y `WantedBy=default.target` lo arranca al iniciar
+sesión. Como una unidad de usuario no hereda el PATH del shell, el instalador
+resuelve `node` y el `dist/src/cli.js` compilado a rutas absolutas en el momento
+de instalar, y fija un `PATH` que incluye `~/.local/bin`, donde están los
+clientes que el relé calienta y sondea (`codex`, `agy`, `orca`,
+`command-code`).
+
+Detén el relé que hayas arrancado a mano antes de iniciar la unidad, o el
+puerto seguirá ocupado:
+
+```bash
+teamai stop
+systemctl --user start teamai
+systemctl --user status teamai
+loginctl enable-linger "$USER"   # opcional: ejecutar sin sesión iniciada
+```
+
+`teamai status` informa del proceso de la unidad igual que de cualquier otro
+relé. El panel es un `tai` normal en cualquier terminal: lee el archivo de
+estado, así que cerrarlo nunca detiene el servicio.
+
 ## Cuentas
 
 **Iniciar sesión desde otra máquina.** `teamai login claude` abre el navegador y espera su callback en `localhost`, y a la vez acepta un pegado en la terminal. Si el navegador está en un dispositivo distinto del de TeamAI, tras aprobar termina en una página de `localhost` que allí no carga: copia la URL de la barra de direcciones (o solo el código que contiene) y pégala. Lo que llegue primero completa el inicio de sesión y lo otro se cierra; una URL o un `code#state` pegado cuyo `state` no sea el de este inicio de sesión se rechaza y se vuelve a pedir, y una petición ajena al puerto del callback recibe `400` sin terminar el inicio de sesión. `teamai login claude --manual` no levanta ningún servidor de callback: abre la URL impresa en cualquier dispositivo, aprueba y pega el código que muestra la página. Un inicio de sesión lanzado desde el panel (`a` → `1`) solo espera el callback del navegador, para no quitarle las teclas al panel; tampoco se lee un pegado cuando stdin no es una terminal.
