@@ -17,7 +17,6 @@ import { claudeRebindSettings } from './claude-rebind.js';
 import { parseGroups } from './groups.js';
 import { parseBalance } from './pacing.js';
 import { parseRoutes } from './routes.js';
-import { ExternalUsageMonitor, externalUsageSettings } from './external-usage.js';
 import { createServer } from 'node:http';
 import { providers } from './providers.js';
 import { dataDir, defaultConfig, loadConfig, loadCredentials, loadState, paths, saveState, updateCredentials } from './storage.js';
@@ -46,7 +45,7 @@ export function legacyPorts(config: TeamAIConfig, id: ProviderId): number[] {
 // and gives up server.json; the process itself keeps running.
 export interface RunningServer { stop(): Promise<void>; ports: Readonly<Record<ProviderId | 'control', number>> }
 // background: false leaves out the timers that reach upstream (warm-up, usage,
-// profile and token refreshes, other agents' usage) — for tests.
+// profile and token refreshes) — for tests.
 export interface StartOptions { background?: boolean; usageRefresh?: boolean | UsageRefreshOptions }
 
 export async function runServer(): Promise<void> {
@@ -86,11 +85,8 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
   // A request cut by stop() still closes its activity line afterwards, and
   // that used to arm a save that landed after stop() had returned.
   let stopped = false;
-  // Other agents' usage, read on its own timer and isolated from the relay:
-  // a failure there is a row on the dashboard, never an error here.
-  const external = new ExternalUsageMonitor(externalUsageSettings(config));
   const activity = new ActivityLog((event) => persist(event), () => persistActivity());
-  const snapshot = (): PersistedState => { const next: PersistedState = { version: 1, accounts: {}, events, active: closing ? [] : activity.snapshot(), serverPid: process.pid, external: external.snapshot() }; pools.forEach((p) => p.exportState(next)); return next; };
+  const snapshot = (): PersistedState => { const next: PersistedState = { version: 1, accounts: {}, events, active: closing ? [] : activity.snapshot(), serverPid: process.pid }; pools.forEach((p) => p.exportState(next)); return next; };
   // Every save first adopts any credential the TUI wrote since (a re-login),
   // then writes memory back — so a fresh token is picked up within a save
   // interval instead of being overwritten by the stale one it replaced. Only
@@ -115,7 +111,6 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
   }
   const servers: Server[] = [];
   const ports = { claude: 0, codex: 0, control: 0 };
-  const readExternal = async (force = false): Promise<void> => { try { if (await external.tick(force)) persistActivity(); } catch { /* display only */ } };
   const listen = (server: Server, port: number): Promise<void> => new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, config.proxy.host, () => { server.removeListener('error', reject); resolve(); }); });
   // Proxy ports per provider: bound at startup for a provider with accounts,
   // or by a reload that gives a provider its first one.
@@ -200,9 +195,6 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
         // first measurement rather than one refresh cycle later.
         await Promise.all(pools.map((p) => p.refreshProfiles().catch(() => 0)));
       }
-      // R also re-reads the other agents, in the background: agy alone takes
-      // seconds and must not hold up the account re-measure.
-      void readExternal(true);
       const results = await Promise.all(pools.filter((p) => p.accounts.length).map((p) => p.probeAll()));
       usageRefresher?.reconcile();
       const total = results.reduce((acc, r) => ({ targets: acc.targets + r.targets, measured: acc.measured + r.measured }), { targets: 0, measured: 0 });
@@ -302,10 +294,6 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
   const markers = (): string => { const probe: PersistedState = { version: 1, accounts: {} }; pools.forEach((p) => p.exportState(probe)); return JSON.stringify([probe.next, probe.routes]); };
   timers.push(setInterval(() => { const now = markers(); if (now !== lastMarkers) { lastMarkers = now; persistActivity(); } }, 15_000));
 
-  // Other agents' usage, every 30s; R (the control port) also reads it now.
-  if (background) {
-    timers.push(setInterval(() => void readExternal(), 30_000), setTimeout(() => void readExternal(), 5_000));
-  }
   const refreshProfiles = async (): Promise<void> => { const count = (await Promise.all(pools.map((pool) => pool.refreshProfiles()))).reduce((a, b) => a + b, 0); if (count) persist(`Refreshed subscription status for ${count} account(s)`); };
   // Token keep-alive: refresh idle accounts' lapsing tokens so a chain that
   // never rotates does not get invalidated upstream. Runs once now and every

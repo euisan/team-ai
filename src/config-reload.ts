@@ -10,8 +10,8 @@
 // sees either the old settings or the new ones, never a mix. A request already
 // running keeps the account it was given; a removed account it runs on is
 // retired (AccountPool.sync) and leaves once that request ends. Learned state —
-// usage, windows, cooldowns, the reset ledger, other agents' usage — lives on
-// the objects that stay and is not re-read.
+// usage, windows, cooldowns, the reset ledger — lives on the objects that stay
+// and is not re-read.
 //
 // Settings the running process cannot swap (ports, host, token, the switch
 // threshold, the per-account concurrency cap) are reported as warnings: they

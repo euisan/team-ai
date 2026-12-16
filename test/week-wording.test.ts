@@ -25,8 +25,6 @@ const config: TeamAIConfig = {
   routes,
 };
 const measured = { cooldownUntil: null, lastUsed: null, error: null, measuredAt: now - 4 * 60_000 };
-const windows = (spec: Array<[string, number | null, number]>) => spec.map(([label, minutes, usedPercent]) => ({ label, minutes, usedPercent, resetsAt: now + 3 * d }));
-const external = (provider: string, groups: Array<{ name: string; windows: ReturnType<typeof windows> }>) => ({ provider, status: 'ok', identity: null, measuredAt: now - 60_000, lastOkAt: now - 60_000, note: null, groups });
 const request = (at: number, provider: 'claude' | 'codex', status: number, acct: string, route?: string) => ({ at, message: '', request: { provider, providerLabel: provider === 'claude' ? 'Claude' : 'Codex', method: 'POST', path: provider === 'claude' ? '/v1/messages?beta=true' : '/v1/responses', account: acct, status, durationMs: 4200, model: provider === 'claude' ? 'claude-fable-5-1' : 'gpt-5.5', effort: 'high', sessionId: 'ac88d9e1', ...(route ? { route } : {}) } });
 // The activity log's own sentences, as the proxy, the pool and the runtime
 // word them: the limits, the resets and a spent Fable budget among them.
@@ -61,12 +59,6 @@ const state = {
     { provider: 'claude', name: 'fable', color: 'magenta', mode: 'exclusive', members: [{ credentialId: 'cred-max@example.com', usable: true }] },
     { provider: 'codex', name: 'pro', color: null, mode: 'prefer', members: [{ credentialId: 'cred-pro@example.com', usable: true }, { credentialId: 'cred-lite@example.com', usable: false }] },
   ],
-  external: {
-    // Lengths reported, and the stored labels with none ('wk', Orca's 'weekly' and 'monthly').
-    antigravity: external('antigravity', [{ name: 'Gemini 3 Pro', windows: windows([['5h', 300, 20], ['wk', 10080, 55]]) }]),
-    opencodeGo: external('opencodeGo', [{ name: 'OpenCode Go', windows: windows([['5h', 300, 5], ['wk', null, 33], ['monthly', null, 71]]) }]),
-    grok: external('grok', [{ name: 'Grok', windows: windows([['weekly', null, 25], ['30d', 43200, 10]]) }]),
-  },
   active: [{ id: 'r1', provider: 'claude', providerLabel: 'Claude', method: 'POST', path: '/v1/messages?beta=true', account: 'max@example.com', startedAt: now - 3000, model: 'claude-fable-5-1', effort: 'high', sessionId: 'ac88d9e1', route: 'fable' }],
   events: [
     request(now - 300_000, 'codex', 429, 'plus@example.com'),
@@ -134,8 +126,6 @@ test('the fixture reaches the parts the patterns are about', () => {
   const titles = (box: string): string => wide[wide.findIndex((line) => line.includes(`─ ${box}`)) + 1]!;
   assert.match(titles('Codex accounts'), /\b5h\b.*\b7d\b/);
   assert.match(titles('Claude accounts'), /5h session.*\b7d\b.*7d Fable/);
-  for (const box of ['Antigravity (agy)', 'OpenCode Go', 'Grok']) assert.match(titles(box), /\b7d\b/, box);
-  assert.match(titles('Grok'), /\b30d\b/);
 });
 
 test('a Codex box whose accounts have only a 7d window titles that gauge 7d', () => {

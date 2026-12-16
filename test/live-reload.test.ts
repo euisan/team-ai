@@ -11,7 +11,6 @@ import { providers } from '../src/providers.js';
 import type { RunningServer } from '../src/runtime.js';
 import { anyPorts, startOnAnyPorts } from './server-ports.js';
 import { defaultConfig, loadConfig, removeAccount, saveConfig } from '../src/storage.js';
-import type { ExternalUsage } from '../src/external-usage.js';
 import type { PersistedState, TeamAIConfig } from '../src/types.js';
 
 // Account changes reach a running server in place, over the control port,
@@ -23,7 +22,6 @@ import type { PersistedState, TeamAIConfig } from '../src/types.js';
 const TOKEN = 'local-test-token';
 
 
-const grok = (at: number): ExternalUsage => ({ provider: 'grok', status: 'ok', identity: null, groups: [{ name: 'Grok', windows: [{ label: 'wk', minutes: 10_080, usedPercent: 12, resetsAt: null }] }], note: null, measuredAt: at, lastOkAt: at });
 const codex = (id: string, priority: number | null) => ({ id, provider: 'codex' as const, label: `${id}@example.com`, enabled: true, priority, credentialId: `codex:${id}`, createdAt: '' });
 // Valid for a day, so the relay never tries to refresh one.
 const credential = (id: string) => ({ accessToken: `synthetic-${id}`, refreshToken: null, expiresAt: Date.now() + 86_400_000, accountId: id });
@@ -58,7 +56,7 @@ async function home(edit: (config: TeamAIConfig) => void = () => {}) {
   edit(config);
   await saveConfig(config);
   await writeFile(join(root, 'credentials.json'), JSON.stringify(Object.fromEntries(config.accounts.map((a) => [a.credentialId, credential(a.id)]))));
-  await writeFile(join(root, 'state.json'), JSON.stringify({ version: 1, accounts: {}, events: [], external: { grok: grok(Date.now() - 60_000) } }));
+  await writeFile(join(root, 'state.json'), JSON.stringify({ version: 1, accounts: {}, events: [] }));
   const restore = async () => { if (previous === undefined) delete process.env.TEAMAI_HOME; else process.env.TEAMAI_HOME = previous; await rm(root, { recursive: true, force: true }); };
   return { root, config, restore };
 }
@@ -109,7 +107,6 @@ test('a stream in flight runs to the end through a re-rank, a switch-off and a d
     assert.ok((state.accounts['codex:c']?.cooldownUntil ?? 0) > Date.now() + 30 * 60_000, 'c\'s cooldown, learned live, survived three reloads');
     assert.equal(state.accounts['codex:b']?.usage, 0.2, 'usage learned live is kept');
     assert.equal(state.accounts['codex:a'], undefined, 'the deleted account left the pool once its stream ended');
-    assert.equal(state.external?.grok?.groups[0]?.windows[0]?.usedPercent, 12, 'other agents\' usage is untouched');
     const credentials = JSON.parse(await readFile(join(h.root, 'credentials.json'), 'utf8')) as Record<string, unknown>;
     assert.deepEqual(Object.keys(credentials).sort(), ['codex:b', 'codex:c'], 'the deleted account\'s token is not written back');
   } finally { await server?.stop(); providers.codex.upstreamBase = base; up.close(); await h.restore(); }

@@ -20,7 +20,7 @@ async function home() {
   const previous = process.env.TEAMAI_HOME; process.env.TEAMAI_HOME = root;
   const config = defaultConfig();
   config.proxy = { ...config.proxy, ...anyPorts, clientToken: TOKEN };
-  config.warmup = { enabled: false }; config.externalUsage = { enabled: false };
+  config.warmup = { enabled: false };
   config.accounts = [{ id: 'x', provider: 'codex', label: 'x@example.com', enabled: true, priority: null, credentialId: 'codex:x', createdAt: '' }];
   await saveConfig(config);
   await writeFile(join(root, 'credentials.json'), JSON.stringify({ 'codex:x': { accessToken: 'synthetic', refreshToken: null, expiresAt: Date.now() + 86_400_000, accountId: 'x' } }));

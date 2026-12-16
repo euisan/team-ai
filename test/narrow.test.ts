@@ -47,7 +47,6 @@ test('the narrow layout gives each account its figures, with every window\'s res
     // and the line below carries each window's own reset time.
     assert.match(line(lines, '─ Claude'), /5h +7d +F/, `width ${width}: Claude's column names once`);
     assert.match(line(lines, '─ Codex'), /5h +7d/, `width ${width}: Codex's column names once`);
-    assert.match(line(lines, '─ Other'), /5h +7d +30d/, `width ${width}: other agents' column names once`);
     assert.ok(!text.some((row) => /\breset\b/.test(row)), `width ${width}: no reset column or label`);
     const alice = text.findIndex((row) => row.includes('alice'));
     assert.match(text[alice]!, /^>►/, `width ${width}: cursor and ► on the current account`);
@@ -61,12 +60,8 @@ test('the narrow layout gives each account its figures, with every window\'s res
     assert.match(text[d1 + 1]!, /6d/);
     assert.match(line(lines, 'carol@'), /30% +75%/);
     assert.match(text[text.findIndex((row) => row.includes('carol@')) + 1]!, /2h +4d/);
-    // The other agents share one rule and the same aligned cells.
-    assert.match(line(lines, 'Gemini'), /20% +55%/);
-    assert.match(line(lines, 'Grok'), /25%/);
-    assert.match(line(lines, 'OpenCode'), /5% +33% +71%/);
-    // No account or group row repeats a window name beside its figure.
-    const rows = text.filter((row) => /alice|김철수|off@|carol@|d1fp9a|Gemini|OpenCode|Grok/.test(row) && !row.startsWith('─'));
+    // No account row repeats a window name beside its figure.
+    const rows = text.filter((row) => /alice|김철수|off@|carol@|d1fp9a/.test(row) && !row.startsWith('─'));
     for (const row of rows) assert.doesNotMatch(row, /\b(?:5h|7d|30d|F)\b/, `width ${width}: no repeated window name: ${row}`);
   }
 });
@@ -89,9 +84,6 @@ test('each reset time ends in the same column as its window figure and the heade
       { name: 'alice', header: '─ Claude', labels: ['5h', '7d', 'F'], figures: ['62%', '84%', '35%'], resets: ['2h10m', '3d', '3d'] },
       { name: 'carol@', header: '─ Codex', labels: ['5h', '7d'], figures: ['30%', '75%'], resets: ['2h', '4d'] },
       { name: 'd1fp9a', header: '─ Codex', labels: ['5h', '7d'], figures: ['10%'], resets: ['6d'] },
-      { name: 'Gemini', header: '─ Other', labels: ['5h', '7d'], figures: ['20%', '55%'], resets: ['3d8h', '3d8h'] },
-      { name: 'Grok', header: '─ Other', labels: ['5h', '7d'], figures: ['25%'], resets: ['3d8h'] },
-      { name: 'OpenCode', header: '─ Other', labels: ['5h', '7d', '30d'], figures: ['5%', '33%', '71%'], resets: ['3d8h', '3d8h', '3d8h'] },
     ];
     for (const row of rows) {
       const index = at(row.name);
@@ -146,10 +138,10 @@ test('narrow rows put every provider\'s figures in the same columns', () => {
   for (const width of [40, 46, 60]) {
     const lines = frame(width, { height: 30 });
     const at = (needle: string, figure: string): number => { const text = line(lines, needle); return cellWidth(text.slice(0, text.indexOf(figure) + figure.length)); };
-    const weekly = [at('alice', '84%'), at('carol@', '75%'), at('Gemini', '55%'), at('Grok', '25%')];
+    const weekly = [at('alice', '84%'), at('carol@', '75%')];
     assert.equal(new Set(weekly).size, 1, `width ${width}: weekly % signs in one column: ${weekly}`);
-    // Third windows with names of different length: Claude's F, OpenCode's 30d.
-    assert.equal(at('alice', '35%'), at('OpenCode', '71%'), `width ${width}: third-window % signs in one column`);
+    // Claude's third window stays after its weekly figure.
+    assert.ok(at('alice', '35%') > at('alice', '84%'), `width ${width}: third-window % follows the weekly one`);
   }
 });
 
@@ -157,11 +149,10 @@ test('each section names its windows once, and only there', () => {
   for (const width of [40, 48, 56, 64, 72]) {
     const lines = plain(frame(width, { height: 40 }));
     const named = lines.filter((text) => /\b(?:5h|7d|30d|F)\b/.test(text));
-    assert.equal(named.length, 3, `width ${width}: one rule per section carries the names, no row does:\n${lines.join('\n')}`);
+    assert.equal(named.length, 2, `width ${width}: one rule per section carries the names, no row does:\n${lines.join('\n')}`);
     for (const text of named) assert.match(text, /^─ /, `width ${width}: a window name outside a section rule: ${text}`);
     assert.match(lines.find((text) => text.startsWith('─ Claude'))!, /5h +7d +F/);
     assert.match(lines.find((text) => text.startsWith('─ Codex'))!, /5h +7d/);
-    assert.match(lines.find((text) => text.startsWith('─ Other'))!, /5h +7d +30d/);
   }
 });
 
@@ -244,11 +235,6 @@ test('overflow hints yield to the footer when the narrow terminal has no spare r
   const lines = plain(frame(40, { height: 12, mode: 'routes', routes: openRouteEditor(config, 'claude') }));
   assert.match(lines.at(-1)!, /^ ROUTES:/);
   assert.ok(!lines.slice(0, -1).some((line) => line.includes('Esc close') || line.includes('Tab Claude/Codex')));
-});
-
-test('the other-agents rule is omitted when height trimming removes every group', () => {
-  const lines = plain(frame(60, { height: 13 }));
-  assert.ok(!lines.some((line) => line.includes('Other agents')));
 });
 
 test('the narrow help box has side borders on every content row', () => {

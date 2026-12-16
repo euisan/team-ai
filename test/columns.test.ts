@@ -30,11 +30,10 @@ const config: TeamAIConfig = { version: 1, proxy: { host: '127.0.0.1', claudePor
   accounts: [{ id: '김철수', provider: 'claude', label: '김철수@예시.한국', enabled: true, priority: null, credentialId: 'cred-k', createdAt: '2026-01-01T00:00:00Z' }] };
 const state = {
   version: 1, accounts: {},
-  external: { antigravity: { provider: 'antigravity', status: 'ok', identity: null, measuredAt: 1, lastOkAt: 1, note: null, groups: [{ name: '제미니 한글 모델 그룹 이름이 아주 긴 경우', windows: [{ label: 'wk', minutes: 10080, usedPercent: 40, resetsAt: null }] }] } },
   events: [{ at: 1, message: '한글로 된 아주 긴 활동 기록 '.repeat(12) }],
 } as unknown as PersistedState;
 
-// The regression: lengths were counted in code points, so a Hangul group name
+// The regression: lengths were counted in code points, so a long Hangul line
 // made its line wider than the terminal; the terminal wrapped it and the
 // redraw left border pieces on the wrong rows.
 test('every frame line is exactly the frame width in columns, wide text included', () => {

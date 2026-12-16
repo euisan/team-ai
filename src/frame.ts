@@ -5,7 +5,6 @@
 import { AccountPool, type Ranked as RankedAccount } from './account-pool.js';
 import { cellWidth, fit, gaugeWidth, identityNameColumn, layoutRows, placeInSlots, SLOTS, usageLayout, type GridRow } from './columns.js';
 import { hostText, type HostSample } from './host-metrics.js';
-import { EXTERNAL_PROVIDERS, type ExternalProvider, type ExternalUsage, type ExternalWindow } from './external-usage.js';
 import { comparePacing, formatPace, pacingDeviation, parseBalance, type Balance } from './pacing.js';
 import { routeEditorFooter, routeEditorLines, type RouteEditor } from './route-editor.js';
 import { groupEditorFooter, groupEditorLines, type GroupEditor } from './group-editor.js';
@@ -248,43 +247,6 @@ function activityLines(active: ActiveRequest[], events: ActivityEvent[], rows: n
   return out;
 }
 
-// Another agent's window as the screen names it: by its length like every
-// other gauge, so a week reads "7d". The stored label ('wk', or Orca's
-// 'weekly' when it sends no length) is kept as is for saved state.
-const externalLabel = (window: ExternalWindow): string => windowLabel(window.minutes, /^(wk|weekly)$/i.test(window.label) ? '7d' : window.label);
-
-const EXTERNAL_TITLES: Record<ExternalProvider, string> = { antigravity: 'Antigravity (agy)', opencodeGo: 'OpenCode Go', grok: 'Grok' };
-
-// One provider's box: a row per usage group, its windows as the same gauges
-// the accounts use (same colour steps, so the screen reads one way), or a
-// grey line saying why there is nothing to show. A failed refresh keeps the
-// last good gauges for a while, labelled as cached. The gauges sit in the
-// account rows' columns: a 5h window under the session gauge, a weekly one
-// under the weekly gauge (Grok's only window included), a 30-day one under
-// the extra gauge, and a window of unknown length there too.
-function externalBox(usage: ExternalUsage, width: number, gauge: number): Array<string | GridRow> {
-  const title = ` ${EXTERNAL_TITLES[usage.provider]} `;
-  const out: Array<string | GridRow> = [color(36, `┌─${title}${'─'.repeat(Math.max(0, width - visible(title) - 3))}┐`)];
-  const placed = new Map(usage.groups.map((group) => [group, placeInSlots(group.windows, (w) => w.minutes, () => SLOTS - 1)]));
-  // Each gauge is titled with the length of the first window drawn in it
-  // ("5h", "7d", "30d"); a gauge no group uses has no title.
-  const titles = Array.from({ length: SLOTS }, (_, slot) => usage.groups.map((group) => placed.get(group)![slot]).find(Boolean)).map((window) => window && externalLabel(window));
-  const name = (group: string): string => !usage.identity || usage.provider === 'antigravity' ? group : usage.provider === 'opencodeGo' ? `${group} (${usage.identity})` : `${group} ${usage.identity}`;
-  const problem = usage.status === 'ok' ? null
-    : usage.status === 'signed-out' ? (usage.note ?? 'not signed in') : usage.status === 'expired' ? (usage.note ?? 'sign-in expired')
-    : usage.status === 'unavailable' ? (usage.note ?? 'usage unavailable') : `${usage.note ?? 'error'}`;
-  if (titles.some(Boolean)) {
-    out.push({ identity: '  group', cells: titles, dim: true });
-    for (const group of usage.groups) {
-      const gauges = placed.get(group)!.map((w) => w && bar(w.usedPercent === null ? null : w.usedPercent / 100, w.resetsAt, gauge));
-      out.push({ identity: `  ${name(group.name)}`, cells: gauges, tail: [age(usage.lastOkAt)] });
-    }
-    if (problem) out.push(color(90, `  refresh failed — showing cached data (${problem})`));
-  } else out.push(color(90, `  ${problem ?? (usage.measuredAt ? 'no usage data' : 'not measured yet')}`));
-  out.push(color(36, `└${'─'.repeat(Math.max(0, width - 2))}┘`));
-  return out;
-}
-
 export type FrameMode = 'normal' | 'order' | 'delete' | 'add' | 'credits' | 'routes' | 'groups' | 'help';
 
 // The reset-credit picker ('t' on a Codex or Claude row): the tickets on one
@@ -433,8 +395,7 @@ export function buildFrame(config: TeamAIConfig, state: PersistedState, view: Fr
   const summaries = groupStatuses(config, state);
   const lines: Array<string | GridRow> = [];
   // One column layout for every panel below (see columns.ts): the account
-  // boxes and the other agents' boxes are collected as grid rows and laid out
-  // together.
+  // boxes are collected as grid rows and laid out together.
   const barWidth = gaugeWidth(width);
   const headerRight = `${config.proxy.host}:${config.proxy.claudePort}/${config.proxy.codexPort} `;
   lines.push(headerLine(color(1, ' TeamAI'), [...withHost(view.host, headerRight, true), headerRight], width)); lines.push('━'.repeat(width));
@@ -505,15 +466,6 @@ export function buildFrame(config: TeamAIConfig, state: PersistedState, view: Fr
       }
     }
     lines.push(color(36, `└${'─'.repeat(Math.max(0, width - 2))}┘`));
-  }
-  // Other agents' usage, one box each, after the relayed accounts. In a live
-  // view a box is left out when it would squeeze the activity pane below its
-  // minimum; a provider that is not installed has no entry and no box.
-  for (const provider of EXTERNAL_PROVIDERS) {
-    const usage = state.external?.[provider]; if (!usage) continue;
-    const box = externalBox(usage, width, barWidth);
-    if (height !== undefined && lines.length + box.length + 5 + 4 > height) continue;
-    lines.push(...box);
   }
   if (mode === 'routes' && view.routes) lines.push(...routeEditorLines(view.routes, width));
   if (mode === 'groups' && view.groups) lines.push(...groupEditorLines(view.groups, width));
@@ -717,9 +669,9 @@ function narrowActivity(active: ActiveRequest[], events: ActivityEvent[], rows: 
 // still in screen order: the account the next request would use (and the
 // selected one) outlasts everything, then the provider rules, the footer, an
 // open editor, the other accounts, the header, the first activity lines
-// (then the Activity rule over them, which says nothing on its own), the
-// other agents, and last the rest of the activity log.
-const RANK = { current: 100, provider: 90, message: 80, footer: 70, overlay: 60, account: 50, header: 45, activity: 40, activityTitle: 39, external: 30, log: 20 } as const;
+// (then the Activity rule over them, which says nothing on its own), and
+// last the rest of the activity log.
+const RANK = { current: 100, provider: 90, message: 80, footer: 70, overlay: 60, account: 50, header: 45, activity: 40, activityTitle: 39, log: 20 } as const;
 interface Ranked { text: string | NarrowRow | NarrowRule; rank: number; section?: AccountSection; heading?: boolean }
 
 function buildNarrowFrame(config: TeamAIConfig, state: PersistedState, view: FrameView): string[] {
@@ -788,36 +740,6 @@ function buildNarrowFrame(config: TeamAIConfig, state: PersistedState, view: Fra
   if (mode === 'groups' && view.groups) overlay(groupEditorLines(view.groups, width));
   if (mode === 'help') overlay(helpLines(normalKeys(creditSelected, sortByHeadroom), width));
 
-  // Other agents: one line per usage group under one rule, a provider's
-  // groups kept or dropped together. The group names (Gemini …, OpenCode Go,
-  // Grok) already say whose they are. A group still showing cached figures
-  // after a failed refresh is yellow.
-  let externalRank: number = RANK.external; let ruled = false;
-  let otherAgentsRule: Ranked | undefined; let externalRule: NarrowRule | undefined;
-  const externalRows: Ranked[] = [];
-  for (const provider of EXTERNAL_PROVIDERS) {
-    const usage = state.external?.[provider]; if (!usage) continue;
-    if (!ruled) {
-      externalRule = { title: 'Other agents', short: 'Others', labels: [] };
-      otherAgentsRule = { text: externalRule, rank: RANK.external };
-      lines.push(otherAgentsRule); ruled = true;
-    }
-    const problem = usage.status === 'ok' ? null
-      : usage.status === 'signed-out' ? (usage.note ?? 'not signed in') : usage.status === 'expired' ? (usage.note ?? 'sign-in expired')
-      : usage.status === 'unavailable' ? (usage.note ?? 'usage unavailable') : `${usage.note ?? 'error'}`;
-    const placed = usage.groups.map((group) => placeInSlots(group.windows, (w) => w.minutes, () => SLOTS - 1));
-    for (const slots of placed) slots.forEach((window, slot) => {
-      if (window && externalRule && !externalRule.labels[slot]) externalRule.labels[slot] = externalLabel(window);
-    });
-    const rows: NarrowRow[] = usage.groups.map((group, index) => ({
-      lead: '  ', name: group.name, tint: problem ? 33 : undefined,
-      cells: placed[index]!.map((w) => w && { usage: w.usedPercent === null ? null : w.usedPercent / 100, resetsAt: w.resetsAt }),
-    }));
-    if (!rows.length) rows.push({ lead: '  ', name: EXTERNAL_TITLES[provider], cells: [], note: problem ?? (usage.measuredAt ? 'no usage data' : 'not measured yet') });
-    const rank = externalRank--;
-    for (const row of rows) { const ranked = { text: row, rank }; externalRows.push(ranked); lines.push(ranked); }
-  }
-
   const active = state.active || [];
   push(RANK.activityTitle, rule(`Activity${active.length ? ` ${active.length} active` : ''}`, width));
   const log = narrowActivity(active, state.events || [], height === undefined ? 8 : Math.max(0, height), width, config.activity?.sessionIds !== false);
@@ -874,13 +796,6 @@ function buildNarrowFrame(config: TeamAIConfig, state: PersistedState, view: Fra
         if (line.heading && !lines.some((row) => !row.heading && row.section === line.section)) lines.splice(i, 1);
       }
     }
-  }
-  // The other-agents rule has no meaning without at least one group below it.
-  // Height trimming can remove every group while leaving the rule's higher
-  // rank behind, so discard that orphan before drawing.
-  if (otherAgentsRule && !externalRows.some((row) => lines.includes(row))) {
-    const index = lines.indexOf(otherAgentsRule);
-    if (index >= 0) lines.splice(index, 1);
   }
   // Blank rows below the activity log fill the rest of the screen, above the
   // footer.

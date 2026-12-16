@@ -3,31 +3,20 @@ import test from 'node:test';
 import { cellWidth, stripAnsi } from '../src/columns.js';
 import { buildFrame, type FrameMode } from '../src/frame.js';
 import type { PersistedState } from '../src/types.js';
-import { config, now, state } from './narrow-fixture.js';
+import { config, state } from './narrow-fixture.js';
 
-// A week is written "7d" everywhere on the dashboard: column titles, the
-// other agents' gauges, the narrow summary and the help overlay. No other
-// spelling of it may reach the screen.
+// A week is written "7d" everywhere on the dashboard: column titles, gauges,
+// the narrow summary and the help overlay. No other spelling of it may reach
+// the screen.
 const WIDTHS = [40, 60, 80, 120];
 const OTHER_SPELLINGS = /wk|1w|week|overall/i;
-
-// The stored external labels stay as they were ('wk'); a reading saved
-// without a length ('wk', or Orca's 'weekly') is still drawn as "7d".
-const legacy = {
-  ...state,
-  external: {
-    ...state.external,
-    grok: { provider: 'grok', status: 'ok', identity: null, measuredAt: now, lastOkAt: now, note: null, groups: [{ name: 'Grok', windows: [{ label: 'wk', minutes: null, usedPercent: 25, resetsAt: null }] }] },
-    opencodeGo: { provider: 'opencodeGo', status: 'ok', identity: null, measuredAt: now, lastOkAt: now, note: null, groups: [{ name: 'OpenCode Go', windows: [{ label: 'weekly', minutes: null, usedPercent: 33, resetsAt: null }] }] },
-  },
-} as unknown as PersistedState;
 
 const frame = (data: PersistedState, width: number, mode: FrameMode = 'normal', selectedId = 'cred-alice.long.address@example.com'): string[] =>
   buildFrame(config, data, { width, height: 40, selectedId, mode, message: '', sortByHeadroom: false }).map(stripAnsi);
 
 test('no other spelling of a week is left in the frame at 40, 60, 80 and 120 columns', () => {
   for (const width of WIDTHS) {
-    for (const data of [state, legacy]) {
+    for (const data of [state]) {
       for (const [mode, selected] of [['normal', undefined], ['help', undefined], ['normal', 'cred-carol@example.com']] as const) {
         const lines = frame(data, width, mode, selected);
         for (const line of lines) assert.doesNotMatch(line, OTHER_SPELLINGS, `width ${width} ${mode}: ${JSON.stringify(line)}`);
@@ -38,15 +27,15 @@ test('no other spelling of a week is left in the frame at 40, 60, 80 and 120 col
   }
 });
 
-test('a week stored without a length is titled 7d in the wide boxes and the narrow section rules', () => {
-  const wide = frame(legacy, 120);
-  const header = (title: string): string => wide[wide.findIndex((line) => line.includes(`─ ${title}`)) + 1]!;
-  assert.match(header('Grok'), /\b7d\b/); assert.match(header('OpenCode Go'), /\b7d\b/);
-  const narrow = frame(legacy, 60);
-  const rule = narrow.find((line) => line.startsWith('─ Other agents'))!;
-  assert.match(rule, /\b7d\b/);
-  assert.match(narrow.find((line) => line.includes('Grok'))!, /25%/);
-  assert.match(narrow.find((line) => line.includes('OpenCode'))!, /33%/);
+test('each account box titles its week as 7d and narrow section rules keep the figures aligned', () => {
+  const wide = frame(state, 120);
+  for (const box of ['Claude accounts', 'Codex accounts']) {
+    const header = wide[wide.findIndex((line) => line.includes(`─ ${box}`)) + 1]!;
+    assert.match(header, /\b7d\b/);
+  }
+  const narrow = frame(state, 60);
+  assert.match(narrow.find((line) => line.startsWith('─ Claude'))!, /\b7d\b/);
+  assert.match(narrow.find((line) => line.startsWith('─ Codex'))!, /\b7d\b/);
 });
 
 test('the shorter titles keep the wide columns and the narrow figures aligned', () => {
@@ -66,8 +55,7 @@ test('the shorter titles keep the wide columns and the narrow figures aligned', 
       assert.ok(at >= 0, `width ${width}: ${needle} shows ${figure}`);
       return cellWidth(text.slice(0, at + figure.length));
     };
-    // alice (Claude 7d), carol (Codex 7d) and Gemini (Antigravity 7d) share the second cell.
+    // alice (Claude 7d) and carol (Codex 7d) share the second cell.
     assert.equal(column('alice', '84%'), column('carol@', '75%'), `width ${width}`);
-    assert.equal(column('alice', '84%'), column('Gemini', '55%'), `width ${width}`);
   }
 });
