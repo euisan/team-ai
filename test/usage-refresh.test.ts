@@ -611,7 +611,6 @@ test('startServer with background enabled automatically probes enabled idle acco
       clientToken: 'bg-token',
     };
     config.warmup = { enabled: false };
-    config.externalUsage = { enabled: false };
     config.accounts = [
       storedAccount('claude', 'idle-enabled', true, 2),
       storedAccount('claude', 'idle-disabled', false, 3),

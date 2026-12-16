@@ -9,8 +9,6 @@ export const config: TeamAIConfig = {
   accounts: [account('claude', 'alice.long.address@example.com'), account('claude', '김철수.아주긴주소@example.com'), account('claude', 'off@example.com', false), account('codex', 'carol@example.com'), account('codex', 'd1fp9a@example.com')],
 };
 const measured = { cooldownUntil: null, lastUsed: null, error: null, measuredAt: now - 4 * 60_000 };
-const group = (name: string, windows: Array<[string, number | null, number]>) => ({ name, windows: windows.map(([label, minutes, usedPercent]) => ({ label, minutes, usedPercent, resetsAt: now + 3 * d + 8 * h })) });
-const external = (provider: string, identity: string | null, groups: unknown[]) => ({ provider, status: 'ok', identity, measuredAt: now - 60_000, lastOkAt: now - 60_000, note: null, groups });
 const request = (at: number, provider: 'claude' | 'codex', status: number | string, sessionId: string, acct: string) => ({ at, message: '', request: { provider, providerLabel: provider === 'claude' ? 'Claude' : 'Codex', method: 'POST', path: provider === 'claude' ? '/v1/messages?beta=true' : '/v1/responses', account: acct, status, durationMs: 4200, model: provider === 'claude' ? 'claude-opus-5-5' : 'gpt-5.5', effort: 'medium', sessionId } });
 export const state = {
   version: 1,
@@ -21,11 +19,6 @@ export const state = {
     'cred-d1fp9a@example.com': { ...measured, usage: 0.1, resetsAt: null, windows: { primary: { usage: 0.1, resetsAt: now + 6 * d, minutes: 10080 } } },
   },
   next: { claude: { general: 'cred-alice.long.address@example.com', fable: 'cred-김철수.아주긴주소@example.com' }, codex: { general: 'cred-d1fp9a@example.com' } },
-  external: {
-    antigravity: external('antigravity', null, [group('Gemini 3 Pro', [['5h', 300, 20], ['wk', 10080, 55]]), group('제미니 한글 모델 그룹', [['5h', 300, 80], ['wk', 10080, 40]])]),
-    opencodeGo: external('opencodeGo', 'env', [group('OpenCode Go', [['5h', 300, 5], ['wk', 10080, 33], ['30d', 43200, 71]])]),
-    grok: external('grok', 'SuperGrok ev•••@ex•••.com', [group('Grok', [['wk', 10080, 25]])]),
-  },
   active: [{ id: 'r1', provider: 'claude', providerLabel: 'Claude', method: 'POST', path: '/v1/messages?beta=true', account: 'alice.long.address@example.com', startedAt: now - 3000, model: 'claude-opus-5-5', effort: 'medium', sessionId: 'ac88d9e1' }],
   events: [
     request(now - 120_000, 'codex', 429, 'b71c02aa', 'carol@example.com'),

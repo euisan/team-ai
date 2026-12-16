@@ -334,7 +334,6 @@ test('a background relay starts the local warmer when configured', async (t) => 
   const fake = await fixture(t, { gemini: { remaining: 0.5 }, '3p': { remaining: 0.5 } });
   await updateConfig((config) => {
     config.warmup = { agy: true, claude: false, codex: false };
-    config.externalUsage = { enabled: false };
     config.accounts = [{ id: 'fake', provider: 'codex', label: 'Test', credentialId: 'fake', enabled: false, priority: null, createdAt: new Date(NOW).toISOString() }];
   });
   await updateCredentials((credentials) => {

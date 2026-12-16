@@ -313,7 +313,7 @@ Usage:
   teamai login claude --manual         Paste-only Claude login (no callback server)
   teamai login codex --device-auth     Codex device-code login (codex login --device-auth)
   teamai import <claude|codex> [--from PATH]
-  teamai accounts [claude|codex]   accounts with their pace (+12%p ahead, -30%p behind, n/a unknown); no filter adds the other agents
+  teamai accounts [claude|codex]   accounts with their pace (+12%p ahead, -30%p behind, n/a unknown)
   teamai start|restart|status|stop
   teamai enable|disable <provider> <account>
   teamai priority <provider> <account> <rank|auto>

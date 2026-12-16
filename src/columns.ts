@@ -62,17 +62,17 @@ export function fit(text: string, width: number): string {
   return `${out}${coloured ? RESET : ''}…${' '.repeat(Math.max(0, width - 1 - taken))}`;
 }
 
-// The usage grid every dashboard panel draws on — Claude and Codex accounts
-// and the other agents' boxes alike — so a gauge in one box sits directly
-// above the same kind of gauge in the next:
+// The usage grid every dashboard panel draws on — the Claude and Codex
+// account boxes — so a gauge in one box sits directly above the same kind of
+// gauge in the next:
 //
 //   identity | session gauge | weekly gauge | extra gauge | tail
 //
-// The identity is account, plan, state and order on an account row (after the
-// route markers, cursor and next-account arrow) and the group name on another
-// agent's row; either way it is `id` columns wide. The first gauge is the
-// short session window (5h), the second the weekly one, the third whatever a
-// provider has beyond those — a model-scoped week, a month. A row without one
+// The identity is account, plan, state and order on each account row (after
+// the route markers, cursor and next-account arrow); it is `id` columns wide.
+// The first gauge is the short session window (5h), the second the weekly
+// one, the third whatever a provider has beyond those — a model-scoped week,
+// a month. A row without one
 // of them leaves that gauge blank at the same width. Narrower terminals get
 // narrower gauges and a shorter account name, and anything still too wide is
 // cut at the right edge — the same columns for every panel either way.

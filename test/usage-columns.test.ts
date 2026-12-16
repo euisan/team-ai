@@ -6,18 +6,15 @@ import { buildFrame } from '../src/frame.js';
 import { BACKGROUND, renderFrame } from '../src/png.js';
 import type { PersistedState, StoredAccount, TeamAIConfig } from '../src/types.js';
 
-// Five panels from synthetic data: two Claude accounts, a Codex account with
-// 5h + 7d windows and one with only a weekly window, Antigravity with a group
-// that has no session window and one with a Hangul name, OpenCode Go with all
-// three, and Grok with only its weekly window. A route on the Claude side only,
-// so the two account boxes have different marker counts.
+// Four accounts from synthetic data: two Claude accounts and two Codex
+// accounts, one with 5h + 7d windows and one with only a weekly window. A
+// route on the Claude side only, so the two account boxes have different
+// marker counts.
 const now = Date.now(); const h = 3_600_000; const d = 24 * h;
 const account = (provider: 'claude' | 'codex', label: string): StoredAccount => ({ id: label, provider, label, enabled: true, priority: null, credentialId: `cred-${label}`, createdAt: '2026-01-01T00:00:00Z' });
 const config: TeamAIConfig = { version: 1, proxy: { host: '127.0.0.1', claudePort: 3456, codexPort: 3457, clientToken: 't' }, switchThreshold: 0.98, maxConcurrentPerAccount: 3,
   accounts: [account('claude', 'alice@example.com'), account('claude', '김철수.아주긴주소@example.com'), account('codex', 'carol@example.com'), account('codex', 'dave@example.com')] };
 const measured = { cooldownUntil: null, lastUsed: null, error: null, measuredAt: now - 14 * 60_000 };
-const group = (name: string, windows: Array<[string, number | null, number]>) => ({ name, windows: windows.map(([label, minutes, usedPercent]) => ({ label, minutes, usedPercent, resetsAt: now + 2 * d })) });
-const external = (provider: string, identity: string | null, groups: unknown[]) => ({ provider, status: 'ok', identity, measuredAt: now - 14 * 60_000, lastOkAt: now - 14 * 60_000, note: null, groups });
 const state = {
   version: 1,
   accounts: {
@@ -27,11 +24,6 @@ const state = {
     'cred-dave@example.com': { ...measured, usage: 0.1, resetsAt: null, windows: { primary: { usage: 0.1, resetsAt: now + 6 * d, minutes: 10080 } } },
   },
   routes: [{ provider: 'claude', name: 'fable', color: 'magenta', mode: 'prefer', members: [{ credentialId: 'cred-alice@example.com', usable: true }] }],
-  external: {
-    antigravity: external('antigravity', null, [group('Gemini 3 Pro', [['5h', 300, 20], ['wk', 10080, 55]]), group('Gemini 4 Argon', [['wk', 10080, 12]]), group('제미니 한글 모델 그룹 이름이 아주 긴 경우', [['5h', 300, 80], ['wk', 10080, 40]])]),
-    opencodeGo: external('opencodeGo', 'env', [group('OpenCode Go', [['5h', 300, 5], ['wk', 10080, 33], ['30d', 43200, 71]])]),
-    grok: external('grok', 'SuperGrok ev•••@ex•••.com', [group('Grok', [['wk', 10080, 48]])]),
-  },
 } as unknown as PersistedState;
 
 const frame = (width: number): string[] => buildFrame(config, state, { width, selectedId: 'cred-alice@example.com', mode: 'normal', message: '', sortByHeadroom: false });
@@ -67,29 +59,15 @@ test('every panel draws its gauges in the same three columns at the same width',
     const expect = (needle: string, used: number[]): void => assert.deepEqual(gauges(row(lines, needle)), used.map((i) => slots[i]), `width ${width}: ${needle}`);
     expect('김철수', [0, 1, 2]);
     expect('carol@', [0, 1]);
-    expect('Gemini 3 Pro', [0, 1]);
-    expect('제미니', [0, 1]);
-    expect('OpenCode Go (env)', [0, 1, 2]);
   }
 });
 
-test('Grok\'s weekly window is drawn in the weekly gauge, not the session one', () => {
+test('a row with no 5h window leaves the slot blank without pushing the weekly gauge left', () => {
   for (const width of WIDTHS) {
     const lines = frame(width); const slots = gauges(row(lines, 'alice@'));
-    assert.deepEqual(gauges(row(lines, 'Grok SuperGrok')), [slots[1]], `width ${width}`);
-    const header = panel(lines, 'Grok')[1]!;
-    assert.equal(columnOf(header, '7d'), slots[1]![0], `width ${width}: Grok's 7d title over the weekly gauge`);
-  }
-});
-
-test('a missing window leaves a blank gauge and does not push the next one left', () => {
-  for (const width of WIDTHS) {
-    const lines = frame(width); const slots = gauges(row(lines, 'alice@'));
-    // Antigravity's Argon group has no 5h window; Codex's dave only a weekly one.
-    assert.deepEqual(gauges(row(lines, 'Gemini 4 Argon')), [slots[1]], `width ${width}: Argon`);
     assert.deepEqual(gauges(row(lines, 'dave@')), [slots[1]], `width ${width}: dave`);
-    const argon = stripAnsi(row(lines, 'Gemini 4 Argon'));
-    const blank = argon.slice(slots[0]![0], slots[0]![0] + slots[0]![1]);
+    const dave = stripAnsi(row(lines, 'dave@'));
+    const blank = dave.slice(slots[0]![0], slots[0]![0] + slots[0]![1]);
     assert.equal(blank.trim(), '', `width ${width}: the session gauge is blank`);
   }
 });
@@ -100,8 +78,6 @@ test('column titles sit over their gauges in every panel', () => {
     const titles: Array<[string, string, number]> = [
       ['Claude accounts', '5h session', 0], ['Claude accounts', '7d', 1], ['Claude accounts', '7d Fable', 2],
       ['Codex accounts', '5h', 0], ['Codex accounts', '7d', 1],
-      ['Antigravity (agy)', '5h', 0], ['Antigravity (agy)', '7d', 1],
-      ['OpenCode Go', '5h', 0], ['OpenCode Go', '7d', 1], ['OpenCode Go', '30d', 2],
     ];
     for (const [title, name, slot] of titles) {
       const header = panel(lines, title)[1]!;
@@ -113,7 +89,7 @@ test('column titles sit over their gauges in every panel', () => {
 test('the identity column is the same width in every panel', () => {
   for (const width of WIDTHS) {
     const lines = frame(width); const id = gauges(row(lines, 'alice@'))[0]![0] - 1;
-    for (const title of ['Claude accounts', 'Codex accounts', 'Antigravity (agy)', 'OpenCode Go', 'Grok']) {
+    for (const title of ['Claude accounts', 'Codex accounts']) {
       for (const line of panel(lines, title).slice(1)) {
         const plain = stripAnsi(line); let col = 0; let cut = 0;
         for (const char of plain) { if (col >= id) break; col += charWidth(char); cut += char.length; }
@@ -127,7 +103,7 @@ test('the identity column is the same width in every panel', () => {
 test('the tail starts in the same column on every row that has one', () => {
   for (const width of [160, 200]) {
     const lines = frame(width); const [start, size] = gauges(row(lines, 'alice@'))[2]!; const tail = start + size + 1;
-    for (const needle of ['alice@', '김철수', 'carol@', 'dave@', 'Gemini 4 Argon', '제미니', 'OpenCode Go (env)', 'Grok SuperGrok']) {
+    for (const needle of ['alice@', '김철수', 'carol@', 'dave@']) {
       const plain = stripAnsi(row(lines, needle));
       let col = 0; let first = -1;
       for (const char of plain) { if (col >= tail && char !== ' ') { first = col; break; } col += charWidth(char); }
@@ -167,7 +143,7 @@ test('the PNG capture keeps the same gauge columns as the text frame', () => {
 test('the tail fields — age, pace, Codex RC — each start in one column across panels', () => {
   for (const width of [120, 160, 200]) {
     const lines = frame(width);
-    const ages = ['alice@', '김철수', 'carol@', 'dave@', 'Gemini 3 Pro', 'Gemini 4 Argon', '제미니', 'OpenCode Go (env)', 'Grok SuperGrok'].map((needle) => columnOf(row(lines, needle), '14m ago'));
+    const ages = ['alice@', '김철수', 'carol@', 'dave@'].map((needle) => columnOf(row(lines, needle), '14m ago'));
     assert.equal(new Set(ages).size, 1, `width ${width}: age columns ${ages}`);
     const paces = (['alice@', '김철수', 'carol@', 'dave@'] as const).map((needle) => columnOf(row(lines, needle), stripAnsi(row(lines, needle)).match(/[+-]\d+%p/)![0]));
     assert.equal(new Set(paces).size, 1, `width ${width}: pace columns ${paces}`);
@@ -246,7 +222,6 @@ test('Claude rows completely omit D-day across normal/abnormal profiles, multiby
       'cred-dave@example.com': { ...measured, usage: 0.1, resetsAt: null, windows: { primary: { usage: 0.1, resetsAt: fixedNow + 6 * d, minutes: 10080 } } },
     },
     routes: [{ provider: 'claude', name: 'fable', color: 'magenta', mode: 'prefer', members: [{ credentialId: 'cred-alice@example.com', usable: true }] }],
-    external: state.external,
   } as unknown as PersistedState;
 
   const allWidths = [40, 50, 60, 79, 80, 100, 120, 132, 160, 200];
