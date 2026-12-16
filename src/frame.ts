@@ -5,7 +5,7 @@
 import { AccountPool, type Ranked as RankedAccount } from './account-pool.js';
 import { cellWidth, fit, gaugeWidth, identityNameColumn, layoutRows, placeInSlots, SLOTS, usageLayout, type GridRow } from './columns.js';
 import { hostText, type HostSample } from './host-metrics.js';
-import { EXTERNAL_PROVIDERS, externalDeviation, type ExternalProvider, type ExternalUsage, type ExternalWindow } from './external-usage.js';
+import { EXTERNAL_PROVIDERS, type ExternalProvider, type ExternalUsage, type ExternalWindow } from './external-usage.js';
 import { comparePacing, formatPace, pacingDeviation, parseBalance, type Balance } from './pacing.js';
 import { routeEditorFooter, routeEditorLines, type RouteEditor } from './route-editor.js';
 import { groupEditorFooter, groupEditorLines, type GroupEditor } from './group-editor.js';
@@ -277,9 +277,7 @@ function externalBox(usage: ExternalUsage, width: number, gauge: number): Array<
     out.push({ identity: '  group', cells: titles, dim: true });
     for (const group of usage.groups) {
       const gauges = placed.get(group)!.map((w) => w && bar(w.usedPercent === null ? null : w.usedPercent / 100, w.resetsAt, gauge));
-      // The pace sits in the account rows' pace column: a 30-day agent
-      // (OpenCode Go, Command Code) against its month, the others its week.
-      out.push({ identity: `  ${name(group.name)}`, cells: gauges, tail: [age(usage.lastOkAt), color(90, formatPace(externalDeviation(usage.provider, group.windows, Date.now())))] });
+      out.push({ identity: `  ${name(group.name)}`, cells: gauges, tail: [age(usage.lastOkAt)] });
     }
     if (problem) out.push(color(90, `  refresh failed — showing cached data (${problem})`));
   } else out.push(color(90, `  ${problem ?? (usage.measuredAt ? 'no usage data' : 'not measured yet')}`));
