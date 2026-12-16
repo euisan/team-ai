@@ -64,9 +64,9 @@ if [ ! -f "$CLI" ]; then
 fi
 [ -f "$CLI" ] || { echo "not a file: $CLI" >&2; exit 1; }
 
-# PATH carries what the relay spawns: node, the warm-up's `codex`/`agy`, and
-# the other agents' usage probes. Without it a service started at login finds
-# only what the system manager itself has.
+# PATH carries what the relay spawns: node and the warm-up's `codex`/`agy`.
+# Without it a service started at login finds only what the system manager
+# itself has.
 unit() {
   cat <<UNIT
 [Unit]
